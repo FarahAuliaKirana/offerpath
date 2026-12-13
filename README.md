@@ -1,0 +1,160 @@
+# Offerpath
+
+**Explainable job intelligence for AI/ML internships.** Offerpath pulls openings from
+seven job platforms and a watchlist of AI-company career pages, extracts structured data
+from unstructured social-media posts with an LLM, ranks every opening with a transparent
+scoring model, and tracks each application through the hiring funnel.
+
+I built it to run my own search for AI Engineer and Data Scientist internships around
+Jakarta, Bekasi, Cikarang–Karawang and Bandung, and to keep an eye on the
+Silicon Valley companies I'm aiming for.
+
+<!-- Add a screenshot: docs/screenshot.png -->
+
+## What it does
+
+- **Multi-source ingestion.** Eight channels in total:
+  - LinkedIn, Indeed and Google Jobs through [JobSpy](https://github.com/speedyapply/JobSpy).
+  - Kalibrr, Glints and Dealls, the main Indonesian job platforms.
+  - Company career pages through the official Greenhouse, Lever and Ashby APIs. This is
+    where OpenAI, Anthropic, Cohere, Databricks and others post their roles.
+  - Copy-pasted posts from Instagram, X, Telegram and WhatsApp groups.
+- **LLM extraction.** Gemini, with a Pydantic response schema, turns a messy job caption
+  into title, company, location, pay, deadline and requirements. A regex parser takes
+  over when there is no API key or the quota is exhausted.
+- **Explainable ranking.** Every score is the sum of seven weighted components, and each
+  component carries a human-readable reason. Weights, keywords and company tiers all
+  live in one YAML file.
+- **Cross-source dedupe.** The same opening seen on LinkedIn and Indeed becomes one record
+  that keeps both sources and the longest description.
+- **Application tracker.** Stages run from saved to offer, backed by an append-only event
+  log. The tracker suggests the next step automatically and flags applications with no
+  news after 14 days.
+- **Funnel analytics.** Response rate, stage conversion, applications per week, and
+  coverage per source.
+- **Two interfaces, one service layer.** A REST API (FastAPI, OpenAPI docs at `/docs`) and
+  a Streamlit dashboard. Both are thin layers over the same Python functions.
+
+## Architecture
+
+```
+ LinkedIn · Indeed · Google ──┐
+ Kalibrr · Glints · Dealls ───┤   sources/*        one module per platform,
+ Greenhouse · Lever · Ashby ──┤   (curl_cffi)      a failing source is skipped
+ Social posts ─▶ Gemini ──────┘
+                                     │
+                                     ▼
+                         Job model + fingerprint          dedupe across sources
+                                     │
+                                     ▼
+                         Scoring engine (YAML rules)      score + reason per component
+                                     │
+                                     ▼
+                     SQLite: jobs · applications · events
+                                     │
+                     pipeline.py (service layer)
+                ┌────────────────────┼──────────────────────┐
+                ▼                    ▼                      ▼
+        FastAPI REST API      Streamlit dashboard      CLI (cron / Task Scheduler)
+```
+
+```
+src/offerpath/
+  models.py         Job dataclass, dedupe fingerprint, application stages
+  config.py         preferences.yaml + .env loading
+  scoring.py        explainable scoring engine
+  db.py             SQLite schema and queries
+  pipeline.py       service layer: fetch → score → store, reminders, next-step rules
+  api.py            FastAPI app
+  cli.py            `offerpath` command
+  sources/
+    base.py         HTTP session (browser TLS fingerprint), retries, HTML cleanup
+    jobboards.py    LinkedIn / Indeed / Google Jobs (JobSpy)
+    indonesia.py    Kalibrr, Glints, Dealls
+    careers.py      Greenhouse, Lever, Ashby
+    social.py       LLM + heuristic extraction from social-media posts
+app.py              Streamlit dashboard (UI copy in Indonesian)
+config/preferences.yaml
+tests/
+```
+
+## Scoring model
+
+```
+total = role_fit
+      + (internship + location + paid + company) × relevance
+      + skill_match + sv_runway_bonus
+
+relevance = 0.5 + 0.5 × role_fit_fraction
+```
+
+| Component | Max | Signal |
+|---|---|---|
+| Role fit | 30 | AI / ML / data keywords in the title (full points) or the description (half points). Sales, ops and other non-tech titles score 0 even if they say "AI". |
+| Location | 20 | Bekasi/Cikarang > Jakarta > Remote > Karawang > Greater Jakarta > Bandung |
+| Paid | 15 | Explicit pay or allowance = full. Explicit "unpaid" = 0. Not stated = 0.4, because most listings never say. |
+| Company | 15 | Tier 1 (big tech, global AI labs, unicorns, banks) or tier 2 (promising AI startups). Names match on word boundaries, so "EY" never matches "Money". |
+| Internship | 10 | intern / magang / MBKM / graduate program |
+| Skill match | 10 | Overlap with my own skill list (4 or more matches = full) |
+| SV runway | +10 | LLM/GenAI stack, production/MLOps, global team, research, English-speaking work |
+
+The **relevance multiplier** is the key design choice: a non-AI internship at a big
+company next door must never outrank an ML internship slightly further away. Senior
+titles are multiplied by 0.4.
+
+## Running it
+
+```bash
+uv sync
+cp .env.example .env                         # optional: GEMINI_API_KEY
+uv run streamlit run app.py                  # dashboard → http://localhost:8501
+uv run uvicorn offerpath.api:app --reload    # REST API  → http://localhost:8000/docs
+uv run pytest
+```
+
+CLI:
+
+```bash
+uv run offerpath fetch                                   # every enabled source
+uv run offerpath fetch --source glints --source careers  # just these sources
+uv run offerpath list --min 60
+uv run offerpath show <job_id>                           # score breakdown + history
+uv run offerpath status <job_id> sudah_daftar --note "applied via referral"
+uv run offerpath reminders
+uv run offerpath add --source instagram < post.txt
+uv run offerpath rescore                                 # after editing preferences.yaml
+```
+
+### API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/jobs?min_score=&tier=` | Ranked jobs |
+| GET | `/jobs/{id}` | Job with score breakdown |
+| POST | `/posts` | Ingest a social-media post (LLM extraction) |
+| POST | `/jobs/{id}/status` | Move an application to a new stage |
+| GET | `/applications`, `/applications/{id}/events` | Tracker and history |
+| GET | `/reminders` | Follow-ups due |
+| POST | `/fetch` | Start a scrape in the background |
+
+## Data sources and ethics
+
+| Source | How | Notes |
+|---|---|---|
+| LinkedIn, Indeed, Google Jobs | JobSpy, public search pages | No login. Run it at most 1–2 times a day; LinkedIn rate-limits (HTTP 429). |
+| Kalibrr, Dealls | The public JSON the sites themselves load | No auth |
+| Glints | `__NEXT_DATA__` on the server-rendered search page | Their GraphQL API ignores search terms from outside the site |
+| Greenhouse, Lever, Ashby | Official public job-board APIs | Documented, unauthenticated |
+| Instagram, X, WhatsApp, Telegram | Copy-paste plus an LLM | Scraping these needs a login and breaks their terms, so they're left out |
+| Jobstreet, Prosple | — | Blocked by Cloudflare bot protection. Not bypassed on purpose; Google Jobs already indexes many Jobstreet listings. |
+
+Every source adapter is defensive: one platform changing its layout skips that source and
+logs the error instead of failing the run.
+
+## Roadmap
+
+- [ ] CV ↔ job matching with embeddings, plus an LLM-drafted cover letter per application
+- [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
+- [ ] Fuzzy dedupe for near-identical titles at the same company
+- [ ] Telegram notifications for new grade-A openings
+- [ ] Deploy: Docker, Postgres, scheduled fetch

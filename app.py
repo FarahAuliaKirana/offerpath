@@ -1,0 +1,522 @@
+"""Offerpath dashboard — `uv run streamlit run app.py`.
+
+UI copy is Indonesian (the daily user); code and comments are English.
+"""
+from __future__ import annotations
+
+import html
+import json
+from datetime import date
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from offerpath import db, pipeline
+from offerpath.config import load_preferences
+from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
+from offerpath.scoring import FLAG_LABEL, grade
+
+st.set_page_config(page_title="Offerpath", page_icon=":material/explore:", layout="wide")
+
+# ------------------------------------------------------------------ design
+CSS = """
+:root{--ink:#0F1B33;--muted:#5B6B85;--line:#DCE4F0;--soft:#EEF2F8;--blue:#1F4FD8;--blue-600:#2563EB;
+--blue-50:#EEF3FF;--blue-100:#DCE6FF;--ok:#13723F;--ok-bg:#E6F4EC;--warn:#8A5A00;--warn-bg:#FFF3D6;
+--bad:#B42318;--bad-bg:#FDECEA}
+.block-container{padding-top:3.4rem;max-width:1320px}
+h1,h2,h3,h4{letter-spacing:-.02em}
+.op-head{margin-bottom:1.1rem}
+.op-head h1{font-size:1.7rem;font-weight:800;margin:0;padding:0;color:var(--ink)}
+.op-head p{color:var(--muted);margin:.2rem 0 0;font-size:.92rem}
+.eyebrow{font-size:.7rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;height:100%}
+.stat .v{font-size:1.65rem;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink);line-height:1.15;margin-top:6px}
+.stat .n{font-size:.78rem;color:var(--muted);margin-top:2px}
+.chip{display:inline-flex;align-items:center;font-size:.72rem;font-weight:600;padding:2px 9px;border-radius:999px;
+background:var(--soft);color:#3A4A66;white-space:nowrap;line-height:1.6}
+.chip.blue{background:var(--blue-50);color:var(--blue)}
+.chip.ok{background:var(--ok-bg);color:var(--ok)}
+.chip.warn{background:var(--warn-bg);color:var(--warn)}
+.chip.bad{background:var(--bad-bg);color:var(--bad)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.job{display:flex;gap:14px;align-items:flex-start}
+.score{min-width:46px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.score .num{font-size:1.3rem;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink);line-height:1}
+.grade{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;font-size:.72rem;font-weight:800}
+.g-A{background:var(--blue);color:#fff}.g-B{background:var(--blue-100);color:var(--blue)}
+.g-C{background:var(--soft);color:#3A4A66}.g-D{background:#F5F7FA;color:#8592A8}
+.job-title{font-weight:700;color:var(--ink);font-size:.97rem;line-height:1.3}
+.job-meta{color:var(--muted);font-size:.82rem;margin:3px 0 8px}
+.detail-title{font-size:1.3rem;font-weight:800;color:var(--ink);line-height:1.25;margin:0}
+.big{display:flex;align-items:center;gap:14px;margin:14px 0 4px}
+.big .num{font-size:2.6rem;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink);line-height:1}
+.big .grade{width:34px;height:34px;font-size:1rem;border-radius:9px}
+.big .adv{font-weight:600;color:var(--ink);font-size:.92rem}
+.bars{margin-top:10px}
+.bars .row{display:grid;grid-template-columns:118px 1fr 44px;column-gap:12px;align-items:center;margin-top:11px}
+.bars .lbl{font-size:.8rem;font-weight:600;color:var(--ink)}
+.bars .track{height:7px;background:var(--soft);border-radius:999px;overflow:hidden}
+.bars .fill{height:100%;background:var(--blue-600);border-radius:999px}
+.bars .val{font-size:.78rem;font-variant-numeric:tabular-nums;text-align:right;color:var(--muted)}
+.bars .why{grid-column:2/4;font-size:.75rem;color:var(--muted);margin-top:3px}
+.note{font-size:.8rem;color:var(--muted)}
+.flag{font-size:.8rem;color:var(--warn);background:var(--warn-bg);padding:6px 10px;border-radius:8px;margin-top:8px}
+.col-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:.8rem;color:var(--ink);
+border-bottom:2px solid var(--blue);padding-bottom:6px;margin-bottom:8px}
+.col-head span{color:var(--muted);font-variant-numeric:tabular-nums}
+.kcard{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.kcard b{display:block;font-size:.86rem;color:var(--ink)}
+.kcard .t{font-size:.8rem;color:var(--muted);margin-top:2px}
+.kcard .d{font-size:.74rem;margin-top:8px;color:var(--muted)}
+.kcard .d.late{color:var(--bad);font-weight:600}
+.remind{display:flex;gap:10px;align-items:flex-start;background:#fff;border:1px solid var(--line);
+border-left:3px solid var(--warn);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.remind b{font-size:.86rem;color:var(--ink)} .remind div{font-size:.8rem;color:var(--muted)}
+.tl{list-style:none;padding:0;margin:6px 0 0;border-left:2px solid var(--line)}
+.tl li{position:relative;padding:0 0 12px 16px;font-size:.84rem;color:var(--ink)}
+.tl li::before{content:"";position:absolute;left:-6px;top:4px;width:10px;height:10px;border-radius:50%;
+background:#fff;border:2px solid var(--blue)}
+.tl li small{display:block;color:var(--muted);font-size:.74rem}
+.empty{border:1px dashed var(--line);border-radius:12px;padding:28px;text-align:center;color:var(--muted);background:#fff}
+/* sidebar */
+.brand{display:flex;gap:11px;align-items:center;margin:.2rem 0 1.2rem}
+.tile{width:38px;height:38px;border-radius:10px;background:var(--blue);color:#fff;font-weight:800;font-size:.95rem;
+display:grid;place-items:center;letter-spacing:-.02em}
+.brand b{display:block;color:#fff;font-size:1.08rem;letter-spacing:-.01em}
+.brand span{display:block;color:#8FA3C8;font-size:.74rem;line-height:1.3;margin-top:2px}
+.side-label{font-size:.68rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#7F93BA;margin:1rem 0 .3rem}
+.side-card{background:#14244A;border:1px solid #22355F;border-radius:10px;padding:10px 12px;font-size:.78rem;color:#C5D3EE}
+.side-card b{color:#fff;font-variant-numeric:tabular-nums}
+.side-card .r{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
+.side-card .r+.r{border-top:1px solid #22355F}
+[class*="st-key-open_"] button{padding:0 2px;min-height:0;font-size:.8rem}
+"""
+st.html(f"<style>{CSS}</style>")
+
+SOURCE_LABEL = {"linkedin": "LinkedIn", "indeed": "Indeed", "google": "Google Jobs", "glassdoor": "Glassdoor",
+                "kalibrr": "Kalibrr", "glints": "Glints", "dealls": "Dealls", "greenhouse": "Career page",
+                "lever": "Career page", "ashby": "Career page", "instagram": "Instagram", "x": "X",
+                "linkedin_post": "LinkedIn post", "telegram": "Telegram", "whatsapp": "WhatsApp",
+                "website": "Website", "lainnya": "Lainnya", "manual": "Manual"}
+TIER = {"tier1": ("Perusahaan besar", "blue"), "tier2": ("Startup potensial", "ok"), "unknown": ("Belum dikenal", "")}
+PAID = {"paid": ("Dibayar", "ok"), "unpaid": ("Unpaid", "bad"), "unknown": ("Gaji tidak disebut", "")}
+PART_LABEL = {"role_fit": "Kecocokan role", "internship": "Magang", "location": "Lokasi", "paid": "Kompensasi",
+              "company": "Perusahaan", "skill_match": "Skill match", "sv_runway_bonus": "Bonus SV runway"}
+FETCH_SOURCES = {"jobspy": "LinkedIn · Indeed · Google", "kalibrr": "Kalibrr", "glints": "Glints",
+                 "dealls": "Dealls", "careers": "Career page (OpenAI, Anthropic, …)"}
+
+
+def e(x) -> str:
+    return html.escape(str(x if x is not None else ""))
+
+
+def chip(text: str, kind: str = "") -> str:
+    return f'<span class="chip {kind}">{e(text)}</span>'
+
+
+def sources_text(s: str | None) -> list[str]:
+    return list(dict.fromkeys(SOURCE_LABEL.get(x, x) for x in (s or "").split(",") if x))
+
+
+def header(title: str, sub: str) -> None:
+    st.html(f'<div class="op-head"><h1>{e(title)}</h1><p>{e(sub)}</p></div>')
+
+
+def stats(items: list[tuple[str, str, str]]) -> None:
+    for col, (label, value, note) in zip(st.columns(len(items)), items):
+        col.html(f'<div class="stat"><div class="eyebrow">{e(label)}</div><div class="v">{e(value)}</div>'
+                 f'<div class="n">{e(note)}</div></div>')
+
+
+def bars_html(breakdown: dict) -> str:
+    w = load_preferences()["weights"]
+    rows = []
+    for k, p in breakdown["parts"].items():
+        pct = max(0, min(100, p["score"] / w[k] * 100)) if w.get(k) else 0
+        rows.append(f'<div class="row"><div class="lbl">{PART_LABEL[k]}</div><div class="track">'
+                    f'<div class="fill" style="width:{pct:.0f}%"></div></div>'
+                    f'<div class="val">{p["score"]:.1f}/{w[k]}</div><div class="why">{e(p["reason"])}</div></div>')
+    return f'<div class="bars">{"".join(rows)}</div>'
+
+
+def big_score(breakdown: dict) -> str:
+    letter, advice = grade(breakdown["total"])
+    flags = [FLAG_LABEL.get(f, f) for f in breakdown.get("flags", []) if f != "not_internship"]
+    flag = f'<div class="flag">Perhatikan: {e(", ".join(flags))}</div>' if flags else ""
+    return (f'<div class="big"><span class="num">{breakdown["total"]:.0f}</span>'
+            f'<span class="grade g-{letter}">{letter}</span><span class="adv">{e(advice)}</span></div>{flag}')
+
+
+def plot_style(fig: go.Figure, height: int = 300) -> go.Figure:
+    fig.update_layout(
+        height=height, margin=dict(l=8, r=8, t=8, b=8), paper_bgcolor="#fff", plot_bgcolor="#fff",
+        font=dict(family="Plus Jakarta Sans, sans-serif", size=12, color="#5B6B85"), showlegend=False,
+        hoverlabel=dict(bgcolor="#0F1B33", font_color="#fff", bordercolor="#0F1B33"), bargap=0.45,
+    )
+    return fig
+
+
+def bar(x, y, horizontal=False, hover="%{y}: %{x}") -> go.Figure:
+    """Single-series bar chart: one blue, direct value labels, no value axis or legend."""
+    top = max(max(y, default=0), 1) * 1.18  # headroom so the outside labels never clip
+    fig = go.Figure(go.Bar(
+        x=y if horizontal else x, y=x if horizontal else y, orientation="h" if horizontal else "v",
+        marker=dict(color="#2563EB", cornerradius=4), hovertemplate=hover + "<extra></extra>",
+        text=y, textposition="outside", cliponaxis=False, textfont=dict(color="#0F1B33", size=12)))
+    value_axis = dict(range=[0, top], visible=False)
+    cat_axis = dict(showgrid=False, ticks="", linecolor="#DCE4F0")
+    fig.update_layout(xaxis=value_axis if horizontal else cat_axis, yaxis=cat_axis if horizontal else value_axis)
+    return fig
+
+
+# -------------------------------------------------------------------- data
+@st.cache_resource
+def get_conn():
+    return db.connect()
+
+
+conn = get_conn()
+
+
+def jobs_df() -> pd.DataFrame:
+    rows = db.list_jobs(conn)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame([dict(r) for r in rows])
+    b = df["breakdown"].map(lambda s: json.loads(s) if s else {})
+    df["tier"] = b.map(lambda x: x.get("tier", "unknown"))
+    df["paid"] = b.map(lambda x: x.get("paid", "unknown"))
+    df["intern"] = b.map(lambda x: "not_internship" not in x.get("flags", []))
+    df["grade"] = df["score"].map(lambda s: grade(s)[0])
+    df["src"] = df["sources"].map(sources_text)
+    return df
+
+
+# ----------------------------------------------------------------- sidebar
+PAGES = {"radar": "Radar lowongan", "sosmed": "Tambah dari sosmed", "tracker": "Tracker lamaran",
+         "analitik": "Analitik"}
+reminders = pipeline.reminders(conn)
+apps_all = db.list_applications(conn)
+
+with st.sidebar:
+    st.html('<div class="brand"><div class="tile">OP</div><div><b>Offerpath</b>'
+            '<span>AI internship tracker</span></div></div>')
+    st.html('<div class="side-label">Menu</div>')
+    page = st.radio("Menu", list(PAGES), format_func=lambda k: PAGES[k] + (
+        f"  ·  {len(reminders)}" if k == "tracker" and reminders else ""), label_visibility="collapsed")
+
+    st.html('<div class="side-label">Ambil lowongan baru</div>')
+    with st.expander("Atur & jalankan scraping"):
+        prefs = load_preferences()
+        srcs = st.multiselect("Sumber", list(FETCH_SOURCES), default=[k for k, v in prefs["sources"].items() if v],
+                              format_func=FETCH_SOURCES.get)
+        terms = st.multiselect("Kata kunci", prefs["search"]["terms"], default=prefs["search"]["terms"][:3])
+        locs = st.multiselect("Lokasi (LinkedIn/Indeed/Google)", prefs["search"]["locations"],
+                              default=prefs["search"]["locations"][:2])
+        n = st.slider("Hasil per query", 5, 50, prefs["search"]["results_per_query"], 5)
+        if st.button("Mulai scraping", type="primary", use_container_width=True, disabled=not (srcs and terms)):
+            with st.status("Mengambil lowongan…", expanded=True) as box:
+                res = pipeline.run_fetch(conn, sources={s: True for s in srcs}, on_progress=box.write,
+                                         terms=terms, locations=locs or prefs["search"]["locations"][:1],
+                                         results_per_query=n)
+                box.update(label=f"Selesai · {res.get('fetched', 0)} diambil, {res.get('new', 0)} baru"
+                                 + (f", {len(res['errors'])} sumber gagal" if res["errors"] else ""),
+                           state="complete" if not res["errors"] else "error")
+    if st.button("Hitung ulang skor", use_container_width=True, help="Setelah mengubah config/preferences.yaml"):
+        st.toast(f"{pipeline.rescore_all(conn)} lowongan dinilai ulang")
+
+    total_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE hidden = 0").fetchone()[0]
+    active = sum(a["status"] in ACTIVE_STATUSES for a in apps_all)
+    rows = [("Lowongan dipantau", total_jobs), ("Lamaran berjalan", active), ("Perlu follow-up", len(reminders))]
+    st.html('<div class="side-label">Ringkasan</div><div class="side-card">'
+            + "".join(f'<div class="r"><span>{label}</span><b>{v}</b></div>' for label, v in rows) + "</div>")
+
+
+# ------------------------------------------------------------------- radar
+def page_radar() -> None:
+    df = jobs_df()
+    if df.empty:
+        header("Radar lowongan", "Belum ada data")
+        st.html('<div class="empty">Belum ada lowongan. Buka <b>Ambil lowongan baru</b> di sidebar, '
+                'atau tambahkan dari postingan sosmed.</div>')
+        return
+    n_src = len({s for lst in df["src"] for s in lst})
+    header("Radar lowongan", f"{len(df)} lowongan dari {n_src} sumber, diurutkan berdasarkan kecocokan dengan "
+                             f"preferensimu.")
+
+    c = st.columns([1.1, 1.3, 1.3, 1.3, 1.6])
+    min_score = c[0].slider("Skor minimum", 0, 100, 45)
+    tiers = c[1].multiselect("Perusahaan", list(TIER), format_func=lambda t: TIER[t][0], placeholder="Semua")
+    roles = c[2].multiselect("Role", sorted(df["role_label"].dropna().unique()), placeholder="Semua")
+    src_opts = sorted({s for lst in df["src"] for s in lst})
+    src_pick = c[3].multiselect("Sumber", src_opts, placeholder="Semua")
+    q = c[4].text_input("Cari", placeholder="judul, perusahaan, kota…")
+    t = st.columns(3)
+    only_intern = t[0].toggle("Hanya magang", True)
+    hide_unpaid = t[1].toggle("Tanpa unpaid", True)
+    hide_tracked = t[2].toggle("Belum dilacak saja", False)
+
+    f = df[df["score"] >= min_score]
+    if tiers:
+        f = f[f["tier"].isin(tiers)]
+    if roles:
+        f = f[f["role_label"].isin(roles)]
+    if src_pick:
+        f = f[f["src"].map(lambda lst: any(s in lst for s in src_pick))]
+    if only_intern:
+        f = f[f["intern"]]
+    if hide_unpaid:
+        f = f[f["paid"] != "unpaid"]
+    if hide_tracked:
+        f = f[f["app_status"].isna()]
+    if q:
+        f = f[(f["title"] + " " + f["company"] + " " + f["location"].fillna("")).str.contains(q, case=False,
+                                                                                               regex=False)]
+
+    stats([("Cocok dengan filter", f"{len(f)}", f"dari {len(df)} lowongan"),
+           ("Grade A", f"{int((f['grade'] == 'A').sum())}", "prioritas minggu ini"),
+           ("Perusahaan besar", f"{int((f['tier'] == 'tier1').sum())}",
+            f"+ {int((f['tier'] == 'tier2').sum())} startup potensial"),
+           ("Jelas dibayar", f"{int((f['paid'] == 'paid').sum())}", "sisanya tidak menyebut gaji")])
+    st.write("")
+
+    if f.empty:
+        st.html('<div class="empty">Tidak ada lowongan yang cocok. Coba turunkan skor minimum.</div>')
+        return
+
+    per_page = 12
+    pages = max(1, -(-len(f) // per_page))
+    pg = min(st.session_state.get("pg", 0), pages - 1)
+    ids = list(f["id"])
+    sel = st.session_state.get("sel")
+    if sel not in ids:
+        sel = ids[pg * per_page]
+    st.html(f"<style>.st-key-card_{sel}{{border-color:var(--blue)!important;"
+            f"box-shadow:inset 3px 0 0 var(--blue)}}</style>")
+
+    left, right = st.columns([1, 1.05], gap="large")
+    with left:
+        for _, j in f.iloc[pg * per_page:(pg + 1) * per_page].iterrows():
+            letter = j["grade"]
+            tier_txt, tier_kind = TIER[j["tier"]]
+            status = (chip(STATUS_LABEL[j["app_status"]], "warn") if isinstance(j["app_status"], str) else "")
+            with st.container(border=True, key=f"card_{j['id']}"):
+                st.html(
+                    f'<div class="job"><div class="score"><span class="num">{j["score"]:.0f}</span>'
+                    f'<span class="grade g-{letter}">{letter}</span></div><div>'
+                    f'<div class="job-title">{e(j["title"])}</div>'
+                    f'<div class="job-meta">{e(j["company"])} · {e(j["location"] or "Lokasi tidak disebut")}</div>'
+                    f'<div class="chips">{chip(j["role_label"] or "Lainnya", "blue")}'
+                    f'{chip(tier_txt, tier_kind) if j["tier"] != "unknown" else ""}'
+                    f'{chip(PAID[j["paid"]][0], PAID[j["paid"]][1]) if j["paid"] != "unknown" else ""}'
+                    f'{"".join(chip(s) for s in j["src"])}{status}</div></div></div>')
+                if j["id"] != sel and st.button("Lihat detail →", key=f"open_{j['id']}", type="tertiary"):
+                    st.session_state.sel = j["id"]
+                    st.rerun()
+        p1, p2, p3 = st.columns([1, 2, 1])
+        if p1.button("← Sebelumnya", disabled=pg == 0, use_container_width=True):
+            st.session_state.pg, st.session_state.sel = pg - 1, None
+            st.rerun()
+        p2.html(f'<div class="note" style="text-align:center;padding-top:8px">Halaman {pg + 1} dari {pages}</div>')
+        if p3.button("Berikutnya →", disabled=pg >= pages - 1, use_container_width=True):
+            st.session_state.pg, st.session_state.sel = pg + 1, None
+            st.rerun()
+
+    with right:
+        j = f[f["id"] == sel].iloc[0]
+        b = json.loads(j["breakdown"])
+        with st.container(border=True, key="detail"):
+            st.html(f'<div class="eyebrow">{e(j["company"])}</div><p class="detail-title">{e(j["title"])}</p>'
+                    f'<div class="job-meta">{e(j["location"] or "Lokasi tidak disebut")} · '
+                    f'{e(", ".join(j["src"]))}{" · diposting " + e(j["date_posted"]) if j["date_posted"] else ""}'
+                    f'</div>{big_score(b)}{bars_html(b)}')
+            st.write("")
+            cur = j["app_status"] if isinstance(j["app_status"], str) else None
+            if cur:
+                st.html(f'<div class="note">Status sekarang: {chip(STATUS_LABEL[cur], "warn")}</div>')
+            a1, a2 = st.columns(2)
+            if a1.button("Sudah daftar", type="primary", use_container_width=True, icon=":material/send:"):
+                pipeline.change_status(conn, sel, "sudah_daftar", "Didaftarkan dari Radar")
+                st.rerun()
+            if a2.button("Mau daftar", use_container_width=True, icon=":material/edit_note:"):
+                pipeline.change_status(conn, sel, "mau_daftar")
+                st.rerun()
+            a3, a4 = st.columns(2)
+            if a3.button("Simpan", use_container_width=True, icon=":material/bookmark:"):
+                pipeline.change_status(conn, sel, "disimpan")
+                st.rerun()
+            if a4.button("Sembunyikan", use_container_width=True, icon=":material/visibility_off:"):
+                db.hide_job(conn, sel)
+                st.session_state.sel = None
+                st.rerun()
+            if j["url"]:
+                st.link_button("Buka lowongan", j["url"], use_container_width=True, icon=":material/open_in_new:")
+            with st.expander("Deskripsi lengkap"):
+                st.markdown(j["description"] or "_Tidak ada deskripsi._")
+
+
+# ------------------------------------------------------------------ sosmed
+def page_sosmed() -> None:
+    header("Tambah dari sosmed", "Tempel caption lowongan dari Instagram, X, LinkedIn post, Telegram, grup WA, "
+                                 "atau teks poster. Posisi, perusahaan, lokasi, gaji dan deadline diekstrak "
+                                 "otomatis, lalu dinilai dengan aturan yang sama.")
+    left, right = st.columns([1.1, 1], gap="large")
+    with left, st.form("add_post", clear_on_submit=True, border=True):
+        text = st.text_area("Teks postingan", height=260, placeholder="OPEN RECRUITMENT — Machine Learning Intern di "
+                                                                      "PT …\nLokasi: Jakarta\nUang saku …")
+        c1, c2 = st.columns(2)
+        source = c1.selectbox("Sumber", ["instagram", "x", "linkedin_post", "telegram", "whatsapp", "website",
+                                         "lainnya"], format_func=SOURCE_LABEL.get)
+        url = c2.text_input("Link (opsional)")
+        ok = st.form_submit_button("Analisis & simpan", type="primary", use_container_width=True)
+    with right:
+        if ok and text.strip():
+            with st.spinner("Mengekstrak…"):
+                job_id, score, method = pipeline.add_post(conn, text, source, url)
+            row = db.get_job(conn, job_id)
+            with st.container(border=True):
+                st.html(f'<div class="eyebrow">{e(row["company"])}</div><p class="detail-title">{e(row["title"])}</p>'
+                        f'<div class="job-meta">{e(row["location"] or "Lokasi tidak disebut")} · '
+                        f'ekstraksi: {e(method)}</div>{big_score(score)}{bars_html(score)}')
+            st.session_state.sel = job_id
+            if method.startswith("heuristic"):
+                st.caption("Isi `GEMINI_API_KEY` di `.env` agar ekstraksi memakai LLM (jauh lebih akurat).")
+        else:
+            st.html('<div class="empty">Hasil analisis akan muncul di sini.</div>')
+
+
+# ----------------------------------------------------------------- tracker
+def page_tracker() -> None:
+    apps = db.list_applications(conn)
+    header("Tracker lamaran", f"{len(apps)} lamaran dilacak · {sum(a['status'] in ACTIVE_STATUSES for a in apps)} "
+                              f"sedang berjalan")
+    if reminders:
+        st.html('<div class="eyebrow" style="margin-bottom:8px">Perlu ditindaklanjuti</div>' + "".join(
+            f'<div class="remind"><div><b>{e(r["company"])} — {e(r["title"])}</b><div>{e(r["text"])}</div></div></div>'
+            for r in reminders))
+    if not apps:
+        st.html('<div class="empty">Belum ada lamaran. Pilih lowongan di <b>Radar</b> lalu klik '
+                '<b>Sudah daftar</b>.</div>')
+        return
+
+    adf = pd.DataFrame([dict(a) for a in apps])
+    show_closed = st.toggle("Tampilkan yang sudah selesai", False)
+    board = [(k, lbl) for k, lbl in STATUSES if show_closed or k not in CLOSED_STATUSES]
+    counts = adf["status"].value_counts()
+    filled = [(k, lbl) for k, lbl in board if counts.get(k, 0)]
+    today = date.today().isoformat()
+    for i in range(0, len(filled), 4):
+        for col, (key, label) in zip(st.columns(4), filled[i:i + 4]):
+            cards = "".join(
+                f'<div class="kcard"><b>{e(a["company"])}</b><div class="t">{e(a["title"])}</div>'
+                + (f'<div class="d{" late" if a["next_action_date"] <= today else ""}">{e(a["next_action"])} · '
+                   f'{e(a["next_action_date"])}</div>' if a["next_action_date"] and key not in CLOSED_STATUSES else "")
+                + "</div>" for _, a in adf[adf["status"] == key].iterrows())
+            col.html(f'<div class="col-head">{e(label)}<span>{counts[key]}</span></div>{cards}')
+
+    st.divider()
+    st.html('<div class="eyebrow">Update lamaran</div>')
+    options = {a["job_id"]: f"{a['company']} — {a['title']}" for a in apps}
+    job_id = st.selectbox("Lamaran", list(options), format_func=options.get, label_visibility="collapsed")
+    a = next(x for x in apps if x["job_id"] == job_id)
+    c1, c2 = st.columns([1.2, 1], gap="large")
+    with c1, st.form(f"upd_{job_id}", border=True):
+        keys = list(STATUS_LABEL)
+        s1, s2 = st.columns(2)
+        new_status = s1.selectbox("Status", keys, index=keys.index(a["status"]), format_func=STATUS_LABEL.get)
+        note = s2.text_input("Catatan perubahan", placeholder="mis. dapat undangan interview HR")
+        n1, n2 = st.columns(2)
+        nxt = n1.text_input("Langkah berikutnya", a["next_action"] or "")
+        nxt_date = n2.date_input("Tanggal tindak lanjut",
+                                 value=date.fromisoformat(a["next_action_date"]) if a["next_action_date"] else None)
+        m1, m2 = st.columns(2)
+        cv = m1.text_input("Versi CV", a["cv_version"] or "", placeholder="mis. cv-ml-v3")
+        contact = m2.text_input("Kontak recruiter", a["contact"] or "")
+        notes = st.text_area("Catatan", a["notes"] or "", placeholder="Pertanyaan interview, gaji yang ditawarkan, …")
+        if st.form_submit_button("Simpan perubahan", type="primary"):
+            if new_status != a["status"]:
+                pipeline.change_status(conn, job_id, new_status, note)
+            fields = {"cv_version": cv, "contact": contact, "notes": notes}
+            if new_status == a["status"] and nxt_date:
+                fields |= {"next_action": nxt, "next_action_date": nxt_date.isoformat()}
+            db.update_application(conn, job_id, **fields)
+            st.rerun()
+    with c2:
+        items = "".join(f'<li>{e(STATUS_LABEL[ev["status"]])}<small>{e(ev["created_at"][:10])}'
+                        f'{" · " + e(ev["note"]) if ev["note"] else ""}</small></li>'
+                        for ev in db.events_for(conn, job_id))
+        st.html(f'<div class="eyebrow">Riwayat proses</div><ul class="tl">{items}</ul>')
+        if a["url"]:
+            st.link_button("Buka lowongan", a["url"], icon=":material/open_in_new:")
+
+
+# ---------------------------------------------------------------- analitik
+def page_analitik() -> None:
+    header("Analitik", "Seberapa efektif proses melamarmu, dan dari mana lowongan terbaik datang.")
+    df = jobs_df()
+    apps = db.list_applications(conn)
+    if df.empty:
+        st.html('<div class="empty">Belum ada data.</div>')
+        return
+    events = pd.DataFrame([dict(x) for x in db.all_events(conn)])
+    sent = [a for a in apps if a["applied_at"]]
+    responded = {a["job_id"] for a in apps if a["status"] in RESPONDED_STATUSES}
+    if not events.empty:
+        responded |= set(events[events["status"].isin(RESPONDED_STATUSES)]["job_id"])
+    rate = len(responded) / len(sent) * 100 if sent else 0
+    stats([("Lowongan dipantau", f"{len(df)}", f"{int((df['grade'] == 'A').sum())} grade A"),
+           ("Lamaran terkirim", f"{len(sent)}", "target 5–10 per minggu"),
+           ("Response rate", f"{rate:.0f}%", "tes, interview, atau keputusan"),
+           ("Sedang berjalan", f"{sum(a['status'] in ACTIVE_STATUSES for a in apps)}", "belum ada keputusan")])
+    st.write("")
+
+    c1, c2 = st.columns(2, gap="large")
+    stages = ["sudah_daftar", "tes_online", "interview_hr", "interview_user", "offer", "diterima"]
+    reached = [0] * len(stages)
+    if not events.empty:
+        order = {s: i for i, s in enumerate(stages)}
+        best = events[events["status"].isin(stages)].groupby("job_id")["status"].agg(lambda s: max(order[x] for x in s))
+        reached = [int((best >= i).sum()) for i in range(len(stages))]
+    with c1, st.container(border=True):
+        st.html('<div class="eyebrow">Funnel lamaran</div><div class="note">Berapa lamaran yang pernah '
+                'mencapai tiap tahap</div>')
+        if sum(reached):
+            fig = bar([STATUS_LABEL[s] for s in stages][::-1], reached[::-1], horizontal=True,
+                      hover="%{y}: %{x} lamaran")
+            st.plotly_chart(plot_style(fig, 280), use_container_width=True, config={"displayModeBar": False})
+        else:
+            st.html('<div class="empty">Funnel muncul setelah kamu menandai lamaran sebagai <b>Sudah daftar</b>.</div>')
+    with c2, st.container(border=True):
+        st.html('<div class="eyebrow">Distribusi grade</div><div class="note">A ≥ 75 · B ≥ 60 · C ≥ 45 · D &lt; 45'
+                '</div>')
+        g = df["grade"].value_counts().reindex(list("ABCD"), fill_value=0)
+        fig = bar(list(g.index), [int(v) for v in g.values], hover="Grade %{x}: %{y} lowongan")
+        st.plotly_chart(plot_style(fig, 280), use_container_width=True, config={"displayModeBar": False})
+
+    c3, c4 = st.columns(2, gap="large")
+    src = df["src"].explode().value_counts().sort_values()
+    with c3, st.container(border=True):
+        st.html('<div class="eyebrow">Lowongan per sumber</div><div class="note">Satu lowongan bisa muncul di '
+                'beberapa sumber</div>')
+        fig = bar(list(src.index), [int(v) for v in src.values], horizontal=True, hover="%{y}: %{x} lowongan")
+        st.plotly_chart(plot_style(fig, 300), use_container_width=True, config={"displayModeBar": False})
+    with c4, st.container(border=True):
+        st.html('<div class="eyebrow">Lamaran per minggu</div><div class="note">Minggu dimulai hari Senin</div>')
+        if sent:
+            wk = (pd.Series(pd.to_datetime([a["applied_at"] for a in sent]).tz_localize(None))
+                  .dt.to_period("W-SUN").dt.start_time.dt.strftime("%d %b").value_counts().sort_index())
+            fig = bar(list(wk.index), [int(v) for v in wk.values], hover="Minggu %{x}: %{y} lamaran")
+            st.plotly_chart(plot_style(fig, 300), use_container_width=True, config={"displayModeBar": False})
+        else:
+            st.html('<div class="empty">Belum ada lamaran terkirim.</div>')
+
+    with st.expander("Lihat sebagai tabel"):
+        t1, t2 = st.columns(2)
+        t1.dataframe(pd.DataFrame({"Tahap": [STATUS_LABEL[s] for s in stages], "Lamaran": reached}),
+                     hide_index=True, use_container_width=True)
+        t2.dataframe(src.sort_values(ascending=False).rename_axis("Sumber").reset_index(name="Lowongan"),
+                     hide_index=True, use_container_width=True)
+
+
+{"radar": page_radar, "sosmed": page_sosmed, "tracker": page_tracker, "analitik": page_analitik}[page]()

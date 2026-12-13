@@ -1,0 +1,159 @@
+"""Explainable job scoring.
+
+Every job gets a 0–100 score (+ bonus) built from independent components. Each
+component carries a human-readable reason, so the UI can show *why* a job ranks
+where it does instead of a black-box number. All rules and weights come from
+config/preferences.yaml. Reason strings are Indonesian because the UI is.
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+
+from .config import load_preferences
+from .models import Job
+
+FLAG_LABEL = {  # flag code → UI label
+    "off_target_role": "role kurang relevan",
+    "senior": "senior",
+    "unpaid": "unpaid",
+    "not_internship": "bukan magang",
+    "abroad": "luar negeri",
+}
+
+
+@lru_cache(maxsize=512)
+def _rx(pattern: str) -> re.Pattern:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _word_rx(name: str) -> re.Pattern:
+    # Word boundaries so "ey" doesn't match "money" and "lg" doesn't match "algorithm".
+    return _rx(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])")
+
+
+def _role_fit(title: str, desc: str, prefs: dict) -> tuple[float, str, str]:
+    """(fit 0..1, label, where). Title matches count fully, description matches half."""
+    if prefs.get("role_exclude") and _rx(prefs["role_exclude"]).search(title):
+        return 0.0, "Non-teknis", "judul"
+    best, label, where = 0.0, "Lainnya", ""
+    for r in prefs["roles"]:
+        if r["fit"] > best and _rx(r["pattern"]).search(title):
+            best, label, where = r["fit"], r["label"], "judul"
+    if best == 0:
+        for r in prefs["roles"]:
+            if r["fit"] / 2 > best and _rx(r["pattern"]).search(desc):
+                best, label, where = r["fit"] / 2, r["label"], "deskripsi"
+    return best, label, where
+
+
+def score_job(job: Job, prefs: dict | None = None) -> dict:
+    prefs = prefs or load_preferences()
+    w = prefs["weights"]
+    title, desc = job.title or "", job.description or ""
+    full = f"{title}\n{job.company}\n{job.location}\n{job.salary_text}\n{desc}"
+    parts: dict[str, dict] = {}
+
+    # 1) Role fit
+    best, label, where = _role_fit(title, desc, prefs)
+    reason = (f"{label} (dari {where})" if label != "Non-teknis" else "Judul non-teknis (sales/ops/dll.)") \
+        if where else "Tidak ada kata kunci role AI/data"
+    parts["role_fit"] = {"score": w["role_fit"] * best, "reason": reason}
+
+    # 2) Internship (+ senior penalty applied at the end)
+    intern_rx = _rx(prefs["internship"])
+    is_intern = bool(intern_rx.search(f"{title}\n{desc[:600]}"))
+    is_senior = bool(_rx(prefs["seniority_penalty"]).search(title)) and not intern_rx.search(title)
+    parts["internship"] = {"score": w["internship"] if is_intern else 0,
+                           "reason": "Program magang/intern" if is_intern else "Bukan lowongan magang"}
+
+    # 3) Location — best matching tier wins
+    loc_text = f"{job.location} {'remote' if job.is_remote else ''}"
+    loc_best, loc_reason = 0.0, "Di luar area target"
+    for rule in prefs["locations"]:
+        m = _rx(rule["pattern"]).search(loc_text)
+        if m and rule["score"] > loc_best:
+            loc_best, loc_reason = rule["score"], f"Cocok: {m.group(0)}"
+    if loc_best == 0 and not job.location.strip():
+        loc_best, loc_reason = 0.4, "Lokasi tidak disebut"
+    abroad = bool(prefs.get("foreign_location") and _rx(prefs["foreign_location"]).search(job.location)
+                  and not _rx("indonesia|jakarta|bekasi|bandung|karawang").search(job.location))
+    if abroad and loc_best > prefs.get("foreign_cap", 1.0):
+        loc_best, loc_reason = prefs["foreign_cap"], "Remote tapi berbasis luar negeri"
+    elif abroad:
+        loc_reason = "Luar negeri (watchlist Silicon Valley)"
+    parts["location"] = {"score": w["location"] * loc_best, "reason": loc_reason}
+
+    # 4) Paid? Negative evidence beats positive evidence.
+    pc = prefs["paid"]
+    neg, pos = _rx(pc["negative"]).search(full), _rx(pc["positive"]).search(full)
+    if neg:
+        paid, paid_score, paid_reason = "unpaid", 0.0, f"Indikasi tidak dibayar: '{neg.group(0)}'"
+    elif pos or job.salary_text:
+        paid, paid_score = "paid", 1.0
+        paid_reason = f"Ada kompensasi: '{(pos.group(0) if pos else job.salary_text)[:40]}'"
+    else:
+        paid, paid_score, paid_reason = "unknown", pc["unknown_score"], "Tidak disebut — tanyakan saat interview"
+    parts["paid"] = {"score": w["paid"] * paid_score, "reason": paid_reason}
+
+    # 5) Company tier
+    comp = prefs["companies"]
+    comp_score, tier, comp_reason = comp["unknown_score"], "unknown", "Belum ada di daftar — riset manual"
+    for tier_name in ("tier1", "tier2"):
+        hit = next((n for n in comp[tier_name]["names"] if _word_rx(n).search(job.company or "")), None)
+        if hit:
+            comp_score, tier = comp[tier_name]["score"], tier_name
+            comp_reason = ("Perusahaan besar / global" if tier_name == "tier1" else "Startup potensial") + f" ({hit})"
+            break
+    parts["company"] = {"score": w["company"] * comp_score, "reason": comp_reason}
+
+    # 6) Skill match — 4 matching skills already counts as full marks
+    matched = [s for s in prefs["my_skills"] if _word_rx(s).search(full)]
+    parts["skill_match"] = {"score": w["skill_match"] * min(len(matched) / 4, 1.0),
+                            "reason": ", ".join(matched) or "Tidak ada skill kamu yang disebut"}
+
+    # 7) "Silicon Valley runway" bonus
+    sv = [s for s in prefs["sv_runway"] if _rx(s["pattern"]).search(full)]
+    parts["sv_runway_bonus"] = {"score": w["sv_runway_bonus"] * min(sum(s["points"] for s in sv), 1.0),
+                                "reason": ", ".join(s["label"] for s in sv) or "—"}
+
+    # Role relevance scales the context components: a non-AI internship at a big
+    # company near home must not outrank an ML internship slightly further away.
+    relevance = 0.5 + 0.5 * best
+    for k in ("internship", "location", "paid", "company"):
+        parts[k]["score"] *= relevance
+
+    total = sum(p["score"] for p in parts.values())
+    flags = []
+    if best < 0.5:
+        flags.append("off_target_role")
+    if is_senior:
+        total *= 0.4
+        flags.append("senior")
+    if paid == "unpaid":
+        flags.append("unpaid")
+    if abroad and loc_best == 0:
+        total *= prefs.get("foreign_multiplier", 1.0)
+        flags.append("abroad")
+    if not is_intern:
+        total *= prefs.get("non_internship_multiplier", 1.0)
+        flags.append("not_internship")
+
+    return {
+        "total": round(total, 1),
+        "role_label": label,
+        "tier": tier,
+        "paid": paid,
+        "flags": flags,
+        "matched_skills": matched,
+        "parts": {k: {"score": round(v["score"], 1), "reason": v["reason"]} for k, v in parts.items()},
+    }
+
+
+GRADES = [(75, "A", "Prioritas — daftar minggu ini"), (60, "B", "Layak didaftar"),
+          (45, "C", "Cadangan"), (0, "D", "Skip kecuali sangat tertarik")]
+
+
+def grade(total: float) -> tuple[str, str]:
+    """(letter, advice)."""
+    return next((g, txt) for cut, g, txt in GRADES if total >= cut)

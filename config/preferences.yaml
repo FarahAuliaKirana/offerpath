@@ -1,0 +1,261 @@
+# =====================================================================
+# Offerpath — search preferences & scoring rules
+# Every source query and every scoring rule is read from this file.
+# Edit it, then run `offerpath rescore` (or "Hitung ulang skor" in the UI).
+# =====================================================================
+
+# Which sources run on a full fetch.
+sources:
+  jobspy: true        # LinkedIn / Indeed / Google Jobs (per term × location)
+  kalibrr: true       # Indonesia-wide (per term)
+  glints: true        # Indonesia-wide (per term)
+  dealls: true        # Indonesia-wide (per term)
+  careers: true       # company career pages (Greenhouse / Lever / Ashby)
+
+# Company career pages to watch — the "Silicon Valley watchlist".
+# provider → {board token: display name}. Token = the slug in the board URL.
+careers:
+  keep_title: "\\bintern(ship)?\\b|new grad|graduate|machine learning|\\bml\\b|ai engineer|research (engineer|scientist)|applied (ai|ml|scien)|data scien|\\bllm"
+  boards:
+    greenhouse: {anthropic: Anthropic, databricks: Databricks, scaleai: Scale AI, togetherai: Together AI, xendit: Xendit}
+    lever: {palantir: Palantir, ninjavan: Ninja Van}
+    ashby: {openai: OpenAI, cohere: Cohere, perplexity: Perplexity, langchain: LangChain, elevenlabs: ElevenLabs, modal: Modal, replit: Replit}
+
+# Search terms for LinkedIn / Indeed / Google Jobs / Kalibrr / Glints / Dealls.
+search:
+  terms:
+    - "AI Engineer intern"
+    - "Machine Learning intern"
+    - "Data Scientist intern"
+    - "magang data scientist"
+    - "magang AI"
+    - "LLM engineer intern"
+    - "Computer Vision intern"
+    - "MLOps intern"
+  locations:
+    - "Jakarta, Indonesia"
+    - "Bekasi, Indonesia"
+    - "Bandung, Indonesia"
+    - "Karawang, Indonesia"
+  sites: ["linkedin", "indeed", "google"]
+  results_per_query: 20
+  hours_old: 336          # last 14 days (JobSpy only)
+
+# Max points per score component (base total = 100, plus bonus).
+weights:
+  role_fit: 30
+  location: 20
+  paid: 15
+  company: 15
+  skill_match: 10
+  internship: 10
+  sv_runway_bonus: 10     # "Silicon Valley runway" bonus
+
+# Role relevance → fraction of role_fit. Matched against the title first,
+# then the description (description matches earn half).
+roles:
+  - {pattern: "ai engineer|artificial intelligence|genai|generative ai|llm|large language", fit: 1.0, label: "AI Engineer"}
+  - {pattern: "machine learning|\\bml\\b|deep learning|mlops", fit: 1.0, label: "ML Engineer"}
+  - {pattern: "computer vision|\\bnlp\\b|natural language|speech", fit: 0.95, label: "AI Specialist"}
+  - {pattern: "data scien", fit: 0.9, label: "Data Scientist"}
+  - {pattern: "\\bai\\b|a\\.i\\.", fit: 0.6, label: "AI (general)"}
+  - {pattern: "research (engineer|scientist)|ai research", fit: 0.9, label: "Research"}
+  - {pattern: "data engineer|analytics engineer", fit: 0.6, label: "Data Engineer"}
+  - {pattern: "data analy|business intelligence|\\bbi\\b", fit: 0.45, label: "Data Analyst"}
+  - {pattern: "software engineer|backend|python developer", fit: 0.35, label: "Software Eng"}
+
+# Titles that are not engineering/data roles even if they mention AI → role fit 0.
+role_exclude: "account executive|sales|marketing|recruit|legal|counsel|finance|accountant|customer success|outcomes manager|demand planning|operations|partnership|communications|policy"
+
+# Location → fraction of the location weight. Closest to Bekasi ranks highest.
+locations:
+  - {pattern: "bekasi|cikarang|jababeka|deltamas|lippo cikarang", score: 1.0}
+  - {pattern: "jakarta", score: 0.9}
+  - {pattern: "karawang", score: 0.8}
+  - {pattern: "depok|bogor|tangerang|bsd|serpong", score: 0.6}
+  - {pattern: "bandung", score: 0.55}
+  - {pattern: "remote|wfh|work from home|anywhere", score: 0.85}
+  - {pattern: "singapore", score: 0.3}
+# Remote roles based abroad (US/UK/EU time zones, often need work authorisation)
+# are capped at this value instead of the full "remote" score.
+foreign_location: "united states|\\busa?\\b|\\b(ca|ny|wa|tx|ma|co|il)\\b|san francisco|new york|seattle|austin|boston|chicago|denver|washington|london|\\buk\\b|canada|toronto|ontario|europe|germany|paris|dublin|tokyo|india|bangalore|bengaluru|mumbai|seoul|korea|belgrade|serbia|amsterdam|warsaw|zurich|sydney|melbourne|tel aviv|switzerland|netherlands|poland|australia"
+foreign_cap: 0.3
+# On-site roles abroad are kept for the Silicon Valley watchlist but rank lower.
+foreign_multiplier: 0.8
+# Full-time roles still show up, but rank below internships.
+non_internship_multiplier: 0.75
+
+# "Is it paid?" signals. Unknown = 0.4 because most listings never say.
+paid:
+  positive: "paid|stipend|allowance|uang saku|tunjangan|insentif|gaji|salary|compensation|honor|rp ?\\d|idr ?\\d|\\d+ ?(jt|juta)"
+  negative: "unpaid|tidak dibayar|tanpa gaji|volunteer|sukarela"
+  unknown_score: 0.4
+
+# Internship signals.
+internship: "\\bintern(s|ship|ships)?\\b|magang|mbkm|kampus merdeka|praktik kerja|\\bpkl\\b|trainee|graduate program|new grad"
+# Senior titles are penalised (unless the title also says intern).
+seniority_penalty: "senior|sr\\.|staff|\\blead\\b|principal|head of|manager|director|\\b[5-9]\\+? ?years|\\b1[0-9] years"
+
+# Your own skills — matched against the job text.
+my_skills:
+  - python
+  - sql
+  - pandas
+  - scikit-learn
+  - pytorch
+  - tensorflow
+  - langchain
+  - langgraph
+  - llm
+  - rag
+  - postgres
+  - docker
+  - git
+  - fastapi
+  - streamlit
+  - gemini
+  - matlab
+  - iot
+  - computer vision
+
+# Company tiers. tier1 = big tech / multinational / unicorn / global AI lab,
+# tier2 = promising AI & tech startups. Unlisted companies get unknown_score.
+companies:
+  unknown_score: 0.45
+  tier1:
+    score: 1.0
+    names:
+      - google
+      - anthropic
+      - openai
+      - databricks
+      - scale ai
+      - palantir
+      - cohere
+      - perplexity
+      - microsoft
+      - amazon
+      - aws
+      - meta
+      - nvidia
+      - ibm
+      - oracle
+      - sea group
+      - shopee
+      - garena
+      - grab
+      - gojek
+      - goto
+      - tokopedia
+      - traveloka
+      - bukalapak
+      - blibli
+      - tiket.com
+      - dana indonesia
+      - ovo
+      - bank central asia
+      - bca
+      - bank mandiri
+      - bri
+      - bni
+      - jago
+      - telkom
+      - telkomsel
+      - indosat
+      - xl axiata
+      - astra
+      - unilever
+      - danone
+      - pertamina
+      - pln
+      - samsung
+      - lg
+      - toyota
+      - honda
+      - suzuki
+      - mitsubishi
+      - schneider
+      - siemens
+      - accenture
+      - deloitte
+      - pwc
+      - ey
+      - kpmg
+      - mckinsey
+      - boston consulting
+      - tiktok
+      - bytedance
+      - lazada
+      - alibaba
+      - huawei
+      - tencent
+      - nomura
+      - nri
+      - sinar mas
+      - djarum
+      - kalbe
+      - sampoerna
+  tier2:
+    score: 0.85
+    names:
+      - nodeflux
+      - kata.ai
+      - prosa.ai
+      - glair
+      - gdp labs
+      - datasaur
+      - bahasa.ai
+      - delman
+      - xendit
+      - together ai
+      - langchain
+      - elevenlabs
+      - modal
+      - replit
+      - ninja van
+      - ajaib
+      - stockbit
+      - bibit
+      - pintu
+      - flip
+      - halodoc
+      - alodokter
+      - mekari
+      - ruangguru
+      - zenius
+      - pahamify
+      - kredivo
+      - akulaku
+      - amartha
+      - investree
+      - qoala
+      - eden farm
+      - sayurbox
+      - kopi kenangan
+      - fore coffee
+      - warung pintar
+      - lummo
+      - dekoruma
+      - kitabisa
+      - jojonomic
+      - talenta
+      - koinworks
+      - brick
+      - privy
+      - verihubs
+      - vida
+      - aino
+      - widya robotics
+      - zero one group
+      - dycodex
+      - botika
+      - lintasarta
+
+# "Silicon Valley runway" bonus: experience that makes the CV competitive
+# for US AI companies within 1–2 years.
+sv_runway:
+  - {pattern: "llm|genai|generative|\\brag\\b|agentic|ai agent|langchain|transformer|fine-tun", points: 0.35, label: "Stack GenAI/LLM"}
+  - {pattern: "mlops|kubernetes|aws|gcp|azure|deploy|production", points: 0.2, label: "Production/MLOps"}
+  - {pattern: "global|international|singapore|united states|usa|silicon valley|san francisco|remote", points: 0.2, label: "Tim global"}
+  - {pattern: "research|paper|publication|neurips|icml|cvpr|acl", points: 0.15, label: "Riset/publikasi"}
+  - {pattern: "english|bahasa inggris", points: 0.1, label: "Kerja dalam English"}
