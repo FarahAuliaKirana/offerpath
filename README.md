@@ -61,7 +61,7 @@ Silicon Valley companies I'm aiming for. Everything that is specific to a role l
                          Scoring engine (YAML rules)      score + reason per component
                                      │
                                      ▼
-                     SQLite: jobs · applications · events
+            SQLite: jobs · applications · events · labels · eval runs
                                      │
                      pipeline.py (service layer)
                 ┌────────────────────┼──────────────────────┐
@@ -74,6 +74,7 @@ src/offerpath/
   models.py         Job dataclass, dedupe fingerprint, application stages
   config.py         base.yaml + active profile (deep merge), .env loading
   cv_profile.py     CV → text → CVProfile (Gemini schema / heuristic) → profile YAML
+  evaluate.py       labeling queue, rankers, NDCG / precision / AUC, bootstrap CI, ablation
   scoring.py        explainable scoring engine
   db.py             SQLite schema and queries
   pipeline.py       service layer: fetch → score → store, reminders, next-step rules
@@ -116,6 +117,70 @@ The **relevance multiplier** is the key design choice: a non-AI internship at a 
 company next door must never outrank an ML internship slightly further away. Senior
 titles are multiplied by 0.4.
 
+## Evaluation
+
+A ranking you can't measure is just an opinion, so Offerpath ships an offline evaluation
+harness (`evaluate.py`) that scores every ranker against my own relevance labels.
+
+- **Graded labels per profile.** 2 = very relevant, 1 = okay, 0 = not relevant. Labels can
+  be added in the dashboard, through the API or the CLI, or in bulk from a CSV filled in Excel.
+- **Unbiased sample.** The labeling queue draws jobs in turn from each score quintile, in a
+  stable pseudo-random order. Labeling only the top of the current ranking would make every
+  ranker look good.
+- **Blind labeling.** The queue hides the score so the system can't anchor my judgment.
+- **Baselines.** The rules model is compared against role-match only, TF-IDF similarity,
+  Gemini embeddings (cached in SQLite), newest-first and random order.
+- **Metrics.** NDCG@10 with graded gains and a bootstrap 95% confidence interval,
+  precision@10 and ROC AUC.
+- **Ablation.** Each scoring component is switched off in turn to measure how much it
+  contributes. The total factorises as (sum of components) × (multipliers), so ablations
+  are re-totalled from one scoring pass instead of re-scoring. That made a run 6× faster.
+- **Run history.** Every run is stored, so a config change that hurts ranking quality
+  shows up as a regression.
+
+```bash
+uv run offerpath label export labels.csv -n 150   # fill the label column in Excel
+uv run offerpath label import labels.csv
+uv run offerpath label freeze                      # close the dev set; new labels = test set
+uv run offerpath eval --split test                 # markdown table, ready for this README
+```
+
+### Finding 1: location is a gate, not a feature
+
+The first evaluation used 150 blind-labeled jobs, which became the **dev set**. It showed
+that the additive model could not express a hard constraint:
+
+- **Where the relevant jobs were:** all 8 relevant jobs were in the target area, and none
+  of the 113 abroad or out-of-area jobs were relevant.
+- **What the ranker did anyway:** 9 of its top 12 were foreign roles at AI labs.
+  Role, company and career-goal points out-added a low location score.
+- **What ablation showed:** removing role fit, company or the career-goal bonus
+  *improved* NDCG. They looked harmful only because they were lifting jobs the user
+  can't take.
+
+The fix (v2) makes location a multiplier on the whole score:
+
+| Location | Multiplier |
+|---|---|
+| Abroad, on-site | ×0.3 |
+| Remote, based abroad | ×0.45 |
+| Elsewhere in Indonesia | ×0.5 |
+| Not stated | ×0.85 |
+
+"Abroad" now means *any place that isn't recognisably Indonesian*, because a list of
+foreign cities is never complete: "São Paulo (remote)" slipped through the first version.
+v1 is frozen in `config/baselines/v1.yaml`, so every run compares against it.
+
+| Dev set (150, used for the fix, so optimistic) | NDCG@10 | AUC (95% CI) |
+|---|---|---|
+| Rules v1 | 0.26 | 0.80 (0.60–0.94) |
+| Rules v2 | 0.85 | 0.96 (0.89–1.00) |
+
+The dev set was then frozen. New labels go to a held-out **test set**, and only test-set
+numbers are reported as results.
+
+_Test set: labeling in progress._
+
 ## Running it
 
 ```bash
@@ -140,6 +205,8 @@ uv run offerpath rescore                                 # after editing the con
 uv run offerpath profile list
 uv run offerpath profile use data-analyst                # switch + re-score
 uv run offerpath profile from-cv cv.pdf --goal "..." --save
+uv run offerpath label set <job_id> 2                    # relevance label for evaluation
+uv run offerpath eval -k 10 --no-embeddings
 ```
 
 ### API
@@ -156,6 +223,9 @@ uv run offerpath profile from-cv cv.pdf --goal "..." --save
 | GET | `/profiles` | Presets, CV profiles and the active one |
 | PUT | `/profiles/active` | Switch profile and re-score |
 | POST | `/profiles/from-cv` | Build a profile from an uploaded CV (multipart) |
+| PUT | `/jobs/{id}/label` | Relevance label (0/1/2) for the active profile |
+| GET | `/eval/queue` | Next jobs to label, stratified, without scores |
+| POST | `/eval?k=10&embeddings=false` | Run the evaluation: NDCG, precision, AUC, ablation |
 
 ## Data sources and ethics
 
@@ -174,6 +244,8 @@ logs the error instead of failing the run.
 ## Roadmap
 
 - [x] Search profiles + CV → profile with an LLM
+- [x] Offline ranking evaluation: stratified blind labeling, baselines, bootstrap CI, ablation
+- [ ] Learn component weights from labels and application outcomes (learning to rank)
 - [ ] CV ↔ job matching with embeddings, plus an LLM-drafted cover letter per application
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
 - [ ] Fuzzy dedupe for near-identical titles at the same company

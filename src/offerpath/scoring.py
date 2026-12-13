@@ -19,6 +19,8 @@ FLAG_LABEL = {  # flag code → UI label
     "unpaid": "unpaid",
     "not_internship": "bukan magang",
     "abroad": "luar negeri",
+    "foreign_remote": "remote luar negeri",
+    "outside_area": "di luar area target",
 }
 
 
@@ -76,9 +78,17 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
             loc_best, loc_reason = rule["score"], f"Cocok: {m.group(0)}"
     if loc_best == 0 and not job.location.strip():
         loc_best, loc_reason = 0.4, "Lokasi tidak disebut"
-    abroad = bool(prefs.get("foreign_location") and _rx(prefs["foreign_location"]).search(job.location)
-                  and not _rx("indonesia|jakarta|bekasi|bandung|karawang").search(job.location))
-    if abroad and loc_best > prefs.get("foreign_cap", 1.0):
+    # Abroad = names a foreign place, or names a place that isn't Indonesian at all. The second
+    # rule matters: a list of foreign cities is never complete ("São Paulo (remote)").
+    domestic_rx = _rx(prefs.get("domestic_location", "indonesia|jakarta|bekasi|bandung|karawang"))
+    place = _rx(r"\b(remote|wfh|work from home|anywhere|hybrid|on-?site|full[- ]?time)\b|[^\w]").sub(" ", job.location)
+    abroad = not domestic_rx.search(job.location) and bool(
+        (prefs.get("foreign_location") and _rx(prefs["foreign_location"]).search(job.location))
+        or (prefs.get("domestic_location") and place.strip()))
+    # A bare country name says as little as no location at all.
+    unknown_loc = not job.location.strip() or bool(re.fullmatch(r"\W*indonesia\W*", job.location, re.I))
+    foreign_remote = abroad and loc_best > prefs.get("foreign_cap", 1.0)
+    if foreign_remote:
         loc_best, loc_reason = prefs["foreign_cap"], "Remote tapi berbasis luar negeri"
     elif abroad:
         loc_reason = "Luar negeri (watchlist Silicon Valley)"
@@ -132,7 +142,20 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
         flags.append("senior")
     if paid == "unpaid":
         flags.append("unpaid")
-    if abroad and loc_best == 0:
+    gate = prefs.get("location_gate")
+    if gate:  # v2: location multiplies the whole score
+        if abroad and not foreign_remote:
+            total *= gate.get("abroad", 1.0)
+            flags.append("abroad")
+        elif foreign_remote:
+            total *= gate.get("foreign_remote", 1.0)
+            flags.append("foreign_remote")
+        elif unknown_loc:
+            total *= gate.get("unknown", 1.0)
+        elif loc_best == 0:
+            total *= gate.get("elsewhere", 1.0)
+            flags.append("outside_area")
+    elif abroad and loc_best == 0:  # v1 behaviour (kept for baseline comparisons)
         total *= prefs.get("foreign_multiplier", 1.0)
         flags.append("abroad")
     if not is_intern:

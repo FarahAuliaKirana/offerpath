@@ -46,6 +46,8 @@ def strip_html(text: str | None) -> str:
     """Rough HTML → text, good enough for keyword scoring."""
     if not text:
         return ""
+    if "&lt;" in text:  # Greenhouse sends entity-escaped HTML: unescape once before stripping tags
+        text = html.unescape(text)
     text = re.sub(r"</(p|li|h\d|div)>|<br\s*/?>", "\n", text, flags=re.I)
     return re.sub(r"\n{3,}", "\n\n", html.unescape(_TAG.sub("", text))).strip()
 

@@ -14,7 +14,7 @@ from typing import Literal
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from . import config, cv_profile, db, pipeline
+from . import config, cv_profile, db, evaluate, pipeline
 from .config import DEFAULT_DB
 from .models import STATUS_LABEL
 
@@ -193,3 +193,33 @@ async def profile_from_cv(cv: UploadFile = File(...), goal: str = Form(""), save
     profile, method = cv_profile.generate_profile(text, goal)
     saved = config.save_user_profile(profile["profile"]["label"], profile).stem if save else None
     return {"method": method, "saved_as": saved, "profile": profile}
+
+
+# ------------------------------------------------------------- evaluation
+class LabelIn(BaseModel):
+    label: int | None = Field(description="0 not relevant, 1 okay, 2 very relevant; null removes the label")
+
+
+@app.put("/jobs/{job_id}/label", status_code=204)
+def label_job(job_id: str, body: LabelIn, conn: sqlite3.Connection = Depends(get_conn)):
+    """Relevance label for the active profile, used by /eval."""
+    try:
+        db.set_label(conn, job_id, config.active_profile(), body.label, "api")
+    except KeyError:
+        raise HTTPException(404, "job not found")
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+
+
+@app.get("/eval/queue")
+def eval_queue(limit: int = Query(10, le=100), conn: sqlite3.Connection = Depends(get_conn)):
+    """Next jobs to label, stratified across score quantiles. Scores are omitted on purpose."""
+    return [{"id": r["id"], "title": r["title"], "company": r["company"], "location": r["location"],
+             "url": r["url"]} for r in evaluate.label_queue(conn, config.active_profile(), limit)]
+
+
+@app.post("/eval")
+def run_eval(k: int = 10, embeddings: bool = False, split: str = Query("all", pattern="^(dev|test|all)$"),
+             conn: sqlite3.Connection = Depends(get_conn)):
+    """Rank the labeled jobs with every ranker and report NDCG@k, precision@k, AUC and ablation."""
+    return evaluate.evaluate(conn, k=k, embeddings=embeddings, split=None if split == "all" else split)

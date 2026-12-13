@@ -1,0 +1,8 @@
+# Scoring rules before evaluation v2, frozen so every eval run can compare
+# the current rules against them on the same labels. Merged over base + profile.
+label: "Rules v1 (sebelum gate lokasi)"
+overrides:
+  location_gate: null
+  foreign_multiplier: 0.8
+  non_internship_multiplier: 0.75
+  seniority_penalty: "senior|sr\\.|staff|\\blead\\b|principal|head of|manager|director|\\b[5-9]\\+? ?years|\\b1[0-9] years"

@@ -129,3 +129,40 @@ def test_internal_and_international_are_not_internships():
     assert "not_internship" in s["flags"]
     abroad = score_job(make(location="New York, NY"))
     assert "abroad" in abroad["flags"] and abroad["total"] < score_job(make())["total"]
+
+
+def test_strip_html_handles_entity_escaped_html():
+    from offerpath.sources.base import strip_html
+    raw = "&lt;div class=&quot;intro&quot;&gt;&lt;p&gt;About &lt;strong&gt;us&lt;/strong&gt; &amp;amp; AI&lt;/p&gt;&lt;/div&gt;"
+    assert strip_html(raw) == "About us &amp; AI" or strip_html(raw) == "About us & AI"
+    assert strip_html("<p>Tom &amp; Jerry</p>") == "Tom & Jerry"
+
+
+def test_location_gate_keeps_unreachable_jobs_below_local_ones():
+    local = score_job(make(title="Data Engineer Intern", company="Startup Lokal", location="Jakarta",
+                           description="SQL, Python"))
+    for loc, flag in [("San Francisco, CA", "abroad"), ("San Francisco (remote)", "foreign_remote"),
+                      ("Surabaya, Jawa Timur", "outside_area")]:
+        far = score_job(make(title="AI Engineer Intern", company="OpenAI", location=loc,
+                             description="LLM, PyTorch, uang saku, production, global team"))
+        assert flag in far["flags"] and far["total"] < local["total"], loc
+    bare = score_job(make(location="Indonesia"))
+    assert "outside_area" not in bare["flags"]  # a bare country counts as "not stated"
+
+
+def test_architect_is_senior_unless_intern():
+    assert "senior" in score_job(make(title="AI Solutions Architect"))["flags"]
+    assert "senior" not in score_job(make(title="Solution Architecture Intern"))["flags"]
+
+
+def test_southeast_asia_counts_as_abroad():
+    assert "foreign_remote" in score_job(make(location="Singapore (remote)", is_remote=True))["flags"]
+    assert "abroad" in score_job(make(location="Kuala Lumpur, Malaysia"))["flags"]
+
+
+def test_unknown_foreign_city_is_abroad_but_indonesian_cities_are_not():
+    assert "foreign_remote" in score_job(make(location="São Paulo (remote)", is_remote=True))["flags"]
+    assert "abroad" in score_job(make(location="Nairobi"))["flags"]
+    for loc in ["Surabaya, Jawa Timur", "Kab. Bekasi", "Remote", "Penjaringan, Jakarta Utara"]:
+        flags = score_job(make(location=loc))["flags"]
+        assert "abroad" not in flags and "foreign_remote" not in flags, loc

@@ -1,4 +1,4 @@
-"""SQLite storage: jobs, applications and an append-only status event log."""
+"""SQLite storage: jobs, applications, an append-only status event log, relevance labels and eval runs."""
 from __future__ import annotations
 
 import json
@@ -46,6 +46,29 @@ CREATE TABLE IF NOT EXISTS events (
     note        TEXT,
     created_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS labels (
+    job_id      TEXT REFERENCES jobs(id),
+    profile     TEXT NOT NULL,               -- relevance depends on who is searching
+    label       INTEGER NOT NULL CHECK (label IN (0, 1, 2)),  -- 0 not relevant, 1 okay, 2 very relevant
+    origin      TEXT,                        -- queue | radar | csv | api
+    created_at  TEXT,
+    split       TEXT DEFAULT 'dev',          -- dev: used to tune rules · test: held out for the verdict
+    PRIMARY KEY (job_id, profile)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile     TEXT,
+    n_labels    INTEGER,
+    results     TEXT,                        -- JSON: metrics per ranker + ablation
+    created_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS embeddings (
+    job_id      TEXT,
+    model       TEXT,
+    vector      TEXT,                        -- JSON list of floats
+    PRIMARY KEY (job_id, model)
+);
 CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(score DESC);
 CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id);
 """
@@ -63,6 +86,9 @@ def connect(path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    if "split" not in {r["name"] for r in conn.execute("PRAGMA table_info(labels)")}:  # pre-split databases
+        conn.execute("ALTER TABLE labels ADD COLUMN split TEXT DEFAULT 'dev'")
+        conn.commit()
     return conn
 
 
@@ -187,3 +213,66 @@ def events_for(conn: sqlite3.Connection, job_id: str) -> list[sqlite3.Row]:
 
 def all_events(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM events ORDER BY id").fetchall()
+
+
+# -------------------------------------------------------------- labels
+LABELS = {2: "Cocok banget", 1: "Lumayan", 0: "Tidak cocok"}
+
+
+def set_label(conn: sqlite3.Connection, job_id: str, profile: str, label: int | None, origin: str = "radar") -> None:
+    """Store a graded relevance label (None removes it)."""
+    if label is None:
+        conn.execute("DELETE FROM labels WHERE job_id = ? AND profile = ?", (job_id, profile))
+    else:
+        if label not in LABELS:
+            raise ValueError(f"label must be 0, 1 or 2, got {label!r}")
+        if not get_job(conn, job_id):
+            raise KeyError(job_id)
+        # A relabel keeps the job in the split it was first labeled in.
+        conn.execute("""INSERT INTO labels (job_id, profile, label, origin, created_at, split) VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(job_id, profile) DO UPDATE SET label = excluded.label,
+                        origin = excluded.origin, created_at = excluded.created_at""",
+                     (job_id, profile, int(label), origin, _now(), label_split(conn, profile)))
+    conn.commit()
+
+
+def labels_for(conn: sqlite3.Connection, profile: str) -> dict[str, int]:
+    return {r["job_id"]: r["label"] for r in
+            conn.execute("SELECT job_id, label FROM labels WHERE profile = ?", (profile,))}
+
+
+def labeled_jobs(conn: sqlite3.Connection, profile: str, split: str | None = None) -> list[sqlite3.Row]:
+    return conn.execute("""SELECT j.*, l.label, l.split FROM labels l JOIN jobs j ON j.id = l.job_id
+                           WHERE l.profile = ? AND (? IS NULL OR l.split = ?) ORDER BY j.id""",
+                        (profile, split, split)).fetchall()
+
+
+def label_split(conn: sqlite3.Connection, profile: str) -> str:
+    """Split that new labels go into: 'dev' until the dev set is frozen, then 'test'."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (f"label_split:{profile}",)).fetchone()
+    return row["value"] if row else "dev"
+
+
+def freeze_dev_set(conn: sqlite3.Connection, profile: str) -> int:
+    """Close the dev set: every label added from now on is held out as test data."""
+    conn.execute("INSERT OR REPLACE INTO meta VALUES (?, 'test')", (f"label_split:{profile}",))
+    conn.commit()
+    return conn.execute("SELECT COUNT(*) FROM labels WHERE profile = ? AND split = 'dev'", (profile,)).fetchone()[0]
+
+
+def split_counts(conn: sqlite3.Connection, profile: str) -> dict[str, dict[int, int]]:
+    out: dict[str, dict[int, int]] = {"dev": {0: 0, 1: 0, 2: 0}, "test": {0: 0, 1: 0, 2: 0}}
+    for r in conn.execute("SELECT split, label, COUNT(*) n FROM labels WHERE profile = ? GROUP BY split, label",
+                          (profile,)):
+        out.setdefault(r["split"] or "dev", {0: 0, 1: 0, 2: 0})[r["label"]] = r["n"]
+    return out
+
+
+def save_eval_run(conn: sqlite3.Connection, profile: str, n_labels: int, results: dict) -> None:
+    conn.execute("INSERT INTO eval_runs (profile, n_labels, results, created_at) VALUES (?,?,?,?)",
+                 (profile, n_labels, json.dumps(results), _now()))
+    conn.commit()
+
+
+def eval_runs(conn: sqlite3.Connection, profile: str) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM eval_runs WHERE profile = ? ORDER BY id", (profile,)).fetchall()

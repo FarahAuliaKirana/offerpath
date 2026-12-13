@@ -45,12 +45,22 @@ locations:
   - {pattern: "singapore", score: 0.3}
 # Remote roles based abroad (US/UK/EU time zones, often need work authorisation)
 # are capped at this value instead of the full "remote" score.
-foreign_location: "united states|\\busa?\\b|\\b(ca|ny|wa|tx|ma|co|il)\\b|san francisco|new york|seattle|austin|boston|chicago|denver|washington|london|\\buk\\b|canada|toronto|ontario|europe|germany|paris|dublin|tokyo|india|bangalore|bengaluru|mumbai|seoul|korea|belgrade|serbia|amsterdam|warsaw|zurich|sydney|melbourne|tel aviv|switzerland|netherlands|poland|australia"
+foreign_location: "united states|\\busa?\\b|\\b(ca|ny|wa|tx|ma|co|il)\\b|san francisco|new york|seattle|austin|boston|chicago|denver|washington|london|\\buk\\b|canada|toronto|ontario|europe|germany|paris|dublin|tokyo|india|bangalore|bengaluru|mumbai|seoul|korea|belgrade|serbia|amsterdam|warsaw|zurich|sydney|melbourne|tel aviv|switzerland|netherlands|poland|australia|singapore|malaysia|kuala lumpur|vietnam|ho chi minh|hanoi|philippines|manila|thailand|bangkok|hong kong|china|shanghai|beijing|shenzhen|taiwan|taipei|japan"
+# Anything that names a place but matches none of these is treated as abroad.
+domestic_location: "indonesia|jakarta|jabodetabek|bekasi|cikarang|karawang|depok|bogor|tangerang|bsd|serpong|bandung|surabaya|yogyakarta|jogja|semarang|solo|surakarta|malang|medan|makassar|denpasar|bali|batam|palembang|pekanbaru|balikpapan|samarinda|banjarmasin|manado|pontianak|padang|lampung|cirebon|purwakarta|sukabumi|cimahi|cilegon|serang|banten|jawa|java|sumatera|kalimantan|sulawesi|dki|kab\\.|kota "
 foreign_cap: 0.3
-# On-site roles abroad are kept for the Silicon Valley watchlist but rank lower.
-foreign_multiplier: 0.8
-# Full-time roles still show up, but rank below internships.
-non_internship_multiplier: 0.75
+# Location gate. Evaluation (v2) showed location is a hard constraint: all relevant
+# labels were in the target area, yet foreign AI roles filled the top 10 because
+# role + company + goal points out-added a low location score. So location also
+# multiplies the whole score; points can't buy back a job you can't take.
+location_gate:
+  abroad: 0.3            # on-site outside Indonesia (still visible as a watchlist)
+  foreign_remote: 0.45   # remote, but based abroad (time zone, work authorisation)
+  elsewhere: 0.5         # in Indonesia, outside every target area
+  unknown: 0.85          # location not stated
+# Full-time roles still show up, slightly below internships (was 0.75 in v1:
+# half of the "very relevant" labels were full-time roles near home).
+non_internship_multiplier: 0.9
 
 # "Is it paid?" signals. Unknown = 0.4 because most listings never say.
 paid:
@@ -61,7 +71,7 @@ paid:
 # Internship signals.
 internship: "\\bintern(s|ship|ships)?\\b|magang|mbkm|kampus merdeka|praktik kerja|\\bpkl\\b|trainee|graduate program|new grad"
 # Senior titles are penalised (unless the title also says intern).
-seniority_penalty: "senior|sr\\.|staff|\\blead\\b|principal|head of|manager|director|\\b[5-9]\\+? ?years|\\b1[0-9] years"
+seniority_penalty: "senior|sr\\.|staff|\\blead\\b|principal|head of|manager|director|\\barchitect\\b|\\b[5-9]\\+? ?years|\\b1[0-9] years"
 
 
 # Company tiers. tier1 = big tech / multinational / unicorn / global AI lab,

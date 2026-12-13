@@ -14,7 +14,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from offerpath import config, cv_profile, db, pipeline
+from offerpath import config, cv_profile, db, evaluate, pipeline
 from offerpath.config import load_preferences
 from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
 from offerpath.scoring import FLAG_LABEL, grade
@@ -203,7 +203,7 @@ def jobs_df() -> pd.DataFrame:
 
 # ----------------------------------------------------------------- sidebar
 PAGES = {"radar": "Radar lowongan", "sosmed": "Tambah dari sosmed", "tracker": "Tracker lamaran",
-         "analitik": "Analitik", "profil": "Profil & CV"}
+         "analitik": "Analitik", "eval": "Labeling & evaluasi", "profil": "Profil & CV"}
 reminders = pipeline.reminders(conn)
 apps_all = db.list_applications(conn)
 
@@ -373,6 +373,7 @@ def page_radar() -> None:
                 st.rerun()
             if j["url"]:
                 st.link_button("Buka lowongan", j["url"], use_container_width=True, icon=":material/open_in_new:")
+            label_control(sel)
             with st.expander("Deskripsi lengkap"):
                 st.markdown(j["description"] or "_Tidak ada deskripsi._")
 
@@ -540,6 +541,192 @@ def page_analitik() -> None:
                      hide_index=True, use_container_width=True)
 
 
+# ------------------------------------------------------------- labeling/eval
+LABEL_TARGET = {"dev": 150, "test": 100}
+SPLIT_LABEL = {"test": "Test set (resmi)", "dev": "Dev set", "all": "Semua label"}
+
+
+def _save_label(job_id: str, origin: str, value=None, key: str | None = None) -> None:
+    label = st.session_state.get(key) if key else value
+    db.set_label(conn, job_id, load_preferences()["profile"]["id"], label, origin)
+
+
+def label_control(job_id: str) -> None:
+    """Graded relevance control shown in the Radar detail panel."""
+    pid = load_preferences()["profile"]["id"]
+    cur = db.labels_for(conn, pid).get(job_id)
+    key = f"lbl_{pid}_{job_id}"
+    st.segmented_control("Relevan buatmu? (dipakai untuk evaluasi)", [2, 1, 0], format_func=db.LABELS.get,
+                         default=cur, key=key, on_change=_save_label, args=(job_id, "radar"),
+                         kwargs={"key": key}, width="stretch")
+
+
+def metric_rows(res: dict) -> str:
+    rows = []
+    for name, m in sorted(res["rankers"].items(), key=lambda x: -x[1]["ndcg"]):
+        lo, hi = m.get("ndcg_ci", (None, None))
+        band = (f'<div style="position:absolute;left:{lo * 100:.0f}%;width:{(hi - lo) * 100:.0f}%;top:-3px;'
+                f'height:13px;border-left:2px solid #9AA8BF;border-right:2px solid #9AA8BF"></div>') if lo is not None else ""
+        auc = f'{m["auc"]:.2f}' if m.get("auc") is not None else "—"
+        ci = f"95% CI {lo:.2f}–{hi:.2f} · " if lo is not None else "rata-rata 200 urutan acak · "
+        if m.get("auc_ci"):
+            auc += f' ({m["auc_ci"][0]:.2f}–{m["auc_ci"][1]:.2f})'
+
+        strong = "font-weight:800" if name == "rules" else ""
+        rows.append(
+            f'<div class="row"><div class="lbl" style="{strong}">{e(evaluate.RANKER_LABEL.get(name, name))}</div>'
+            f'<div class="track" style="position:relative;overflow:visible"><div class="fill" '
+            f'style="width:{m["ndcg"] * 100:.0f}%"></div>{band}</div><div class="val">{m["ndcg"]:.2f}</div>'
+            f'<div class="why">{ci}Precision@{res["k"]} {m["precision"]:.2f} · AUC {auc}</div></div>')
+    return f'<div class="bars">{"".join(rows)}</div>'
+
+
+def ablation_rows(res: dict) -> str:
+    prefs = load_preferences()
+    labels = {**PART_LABEL, "goal_bonus": prefs["goal"]["label"]}
+    items = sorted(res["ablation"].items(), key=lambda x: x[1])
+    top = max((abs(d) for _, d in items), default=0) or 1
+    rows = []
+    for part, d in items:
+        gain = -d  # how much NDCG drops without this component = what it contributes
+        verdict = "membantu" if gain > 0.005 else "merugikan" if gain < -0.005 else "netral"
+        rows.append(f'<div class="row"><div class="lbl">{e(labels.get(part, part))}</div><div class="track">'
+                    f'<div class="fill" style="width:{max(gain, 0) / top * 100:.0f}%"></div></div>'
+                    f'<div class="val">{gain:+.3f}</div><div class="why">{verdict}</div></div>')
+    return f'<div class="bars">{"".join(rows)}</div>'
+
+
+def page_eval() -> None:
+    prefs = load_preferences()
+    pid = prefs["profile"]["id"]
+    labels = db.labels_for(conn, pid)
+    header("Labeling & evaluasi", f"Labeli lowongan untuk profil {prefs['profile'].get('label', pid)}, lalu ukur "
+                                  "seberapa bagus ranking Offerpath dibanding metode lain.")
+    mode = db.label_split(conn, pid)
+    sc = db.split_counts(conn, pid)
+    n_dev, n_test = sum(sc["dev"].values()), sum(sc["test"].values())
+    pos = lambda c: c[1] + c[2]  # noqa: E731
+    stats([("Dev set", str(n_dev), f"{pos(sc['dev'])} relevan · dipakai untuk memperbaiki aturan"),
+           ("Test set", str(n_test), f"{pos(sc['test'])} relevan · untuk angka resmi"),
+           ("Label baru masuk ke", "Test" if mode == "test" else "Dev",
+            "dev set sudah dibekukan" if mode == "test" else "dev set masih terbuka")])
+    if mode == "dev" and n_dev >= 30:
+        with st.container(border=True):
+            st.html('<div class="note"><b>Bekukan dev set?</b> Label yang sudah ada dipakai untuk mencari dan '
+                    'memperbaiki masalah ranking. Supaya angka akhirnya jujur, perbaikan harus diuji pada label '
+                    'yang belum pernah dilihat. Setelah dibekukan, semua label baru masuk ke test set.</div>')
+            if st.button("Bekukan dev set", icon=":material/lock:"):
+                db.freeze_dev_set(conn, pid)
+                st.rerun()
+    st.write("")
+    left, right = st.columns([1.25, 1], gap="large")
+
+    with left:
+        skipped = st.session_state.setdefault("skipped", set())
+        queue = [r for r in evaluate.label_queue(conn, pid, limit=len(skipped) + 1) if r["id"] not in skipped]
+        with st.container(border=True):
+            if not queue:
+                st.html('<div class="empty">Tidak ada lowongan yang perlu dilabeli lagi.</div>')
+            else:
+                j = queue[0]
+                srcs = ", ".join(sources_text(j["sources"]))
+                st.html(f'<div class="eyebrow">Lowongan berikutnya · skor disembunyikan supaya penilaianmu '
+                        f'tidak terpengaruh</div><div class="eyebrow" style="margin-top:12px">{e(j["company"])}</div>'
+                        f'<p class="detail-title">{e(j["title"])}</p><div class="job-meta">'
+                        f'{e(j["location"] or "Lokasi tidak disebut")} · {e(srcs)}'
+                        f'{" · " + e(j["salary_text"]) if j["salary_text"] else ""}</div>')
+                desc = (j["description"] or "").strip()
+                st.markdown(desc[:700] + ("…" if len(desc) > 700 else "") if desc else "_Tidak ada deskripsi._")
+                if len(desc) > 700:
+                    with st.expander("Deskripsi lengkap"):
+                        st.markdown(desc)
+                if j["url"]:
+                    st.link_button("Buka lowongan", j["url"], icon=":material/open_in_new:")
+                b1, b2, b3, b4 = st.columns([1.15, 1, 1, .8])
+                for col, (val, text) in zip((b1, b2, b3), db.LABELS.items()):
+                    col.button(text, key=f"q{val}", type="primary" if val == 2 else "secondary",
+                               use_container_width=True, on_click=_save_label, args=(j["id"], "queue", val))
+                if b4.button("Lewati", use_container_width=True):
+                    skipped.add(j["id"])
+                    st.rerun()
+        done, target = (n_test, LABEL_TARGET["test"]) if mode == "test" else (n_dev, LABEL_TARGET["dev"])
+        st.progress(min(done / target, 1.0),
+                    text=f"{'Test' if mode == 'test' else 'Dev'} set: {done}/{target} label · sekitar "
+                         f"{max(target - done, 0) * 8 // 60} menit lagi")
+        with st.expander("Lebih suka labeling di Excel?"):
+            st.html('<div class="note">Unduh lembar berisi lowongan dari antrean (sudah tersebar di semua rentang '
+                    'skor). Isi kolom <b>label</b> dengan 2 = cocok banget, 1 = lumayan, 0 = tidak cocok; '
+                    'baris kosong dilewati. Simpan tetap sebagai CSV, lalu upload di sini.</div>')
+            st.download_button("Unduh lembar label (CSV)",
+                               evaluate.export_label_sheet(conn, pid, LABEL_TARGET[mode]),
+                               file_name=f"offerpath-label-{pid}.csv", mime="text/csv",
+                               icon=":material/download:", use_container_width=True)
+            up = st.file_uploader("Upload CSV yang sudah diisi", type=["csv"], key="label_csv")
+            if up is not None and st.button("Impor label", use_container_width=True):
+                res = evaluate.import_label_sheet(conn, pid, up.getvalue().decode("utf-8-sig", errors="replace"))
+                st.toast(f"{res['saved']} label tersimpan, {res['skipped']} kosong dilewati")
+                for err in res["errors"][:5]:
+                    st.warning(err)
+
+    with right, st.container(border=True):
+        cov = evaluate.label_coverage(conn, pid)
+        top = max((c["labeled"] for c in cov), default=0) or 1
+        rows = "".join(f'<div class="row"><div class="lbl">Skor {e(c["range"])}</div><div class="track"><div '
+                       f'class="fill" style="width:{c["labeled"] / top * 100:.0f}%"></div></div>'
+                       f'<div class="val">{c["labeled"]}</div></div>' for c in cov)
+        st.html('<div class="eyebrow">Sebaran label per rentang skor</div><div class="note" style="margin-top:4px">'
+                'Antrean mengambil lowongan bergantian dari tiap seperlima rentang skor, jadi lowongan berskor '
+                f'rendah juga ikut dinilai. Tanpa ini hasil evaluasi bias ke atas.</div><div class="bars">{rows}</div>')
+
+    st.write("")
+    st.html('<div class="op-head" style="margin-top:.6rem"><h1 style="font-size:1.25rem">Hasil evaluasi</h1>'
+            '<p>NDCG@10: seberapa bagus 10 teratas diurutkan menurut labelmu (1.00 = sempurna). '
+            'Garis abu-abu = interval kepercayaan 95% dari bootstrap.</p></div>')
+    sizes = {"test": n_test, "dev": n_dev, "all": n_dev + n_test}
+    options = [s for s in ("test", "dev", "all") if sizes[s]] or ["dev"]
+    split = st.segmented_control("Set yang dievaluasi", options, default=options[0], format_func=SPLIT_LABEL.get,
+                                 key="eval_split") or options[0]
+    runs = [r for r in db.eval_runs(conn, pid) if json.loads(r["results"]).get("split", "all") == split]
+    c1, c2 = st.columns([1, 3])
+    if c1.button("Jalankan evaluasi", type="primary", use_container_width=True, disabled=sizes[split] < 10,
+                 icon=":material/analytics:"):
+        with st.spinner("Menghitung metrik…"):
+            evaluate.evaluate(conn, pid, split=None if split == "all" else split)
+        st.rerun()
+    if sizes[split] < 10:
+        c2.html('<div class="note" style="padding-top:8px">Butuh minimal 10 label di set ini.</div>')
+    if split == "dev":
+        st.caption("Dev set sudah dipakai untuk memperbaiki aturan, jadi angkanya optimistis. "
+                   "Pakai test set untuk angka yang dilaporkan.")
+    if not runs:
+        return
+    res = json.loads(runs[-1]["results"])
+    c2.html(f'<div class="note" style="padding-top:8px">Terakhir dijalankan {e(runs[-1]["created_at"][:16].replace("T", " "))}'
+            f' UTC · {res["n"]} label · {len(runs)} kali dijalankan</div>')
+    for n in res["notes"]:
+        st.caption(n)
+    m1, m2 = st.columns([1.25, 1], gap="large")
+    with m1, st.container(border=True):
+        st.html(f'<div class="eyebrow">Perbandingan ranker · NDCG@{res["k"]}</div>{metric_rows(res)}')
+    with m2, st.container(border=True):
+        st.html('<div class="eyebrow">Ablation · kontribusi tiap komponen skor</div><div class="note" '
+                'style="margin-top:4px">Turunnya NDCG kalau satu komponen dimatikan. Positif = komponen itu '
+                f'membantu ranking.</div>{ablation_rows(res)}')
+    if len(runs) > 1:
+        hist = pd.DataFrame([{"run": i + 1, "ndcg": json.loads(r["results"])["rankers"].get("rules", {}).get("ndcg")}
+                             for i, r in enumerate(runs)]).dropna()
+        with st.container(border=True):
+            st.html(f'<div class="eyebrow">NDCG@10 rules dari waktu ke waktu · {e(SPLIT_LABEL[split])}</div>')
+            fig = go.Figure(go.Scatter(x=hist["run"], y=hist["ndcg"], mode="lines+markers",
+                                       line=dict(color="#2563EB", width=2), marker=dict(size=8),
+                                       hovertemplate="Run %{x}: %{y:.3f}<extra></extra>"))
+            fig.update_layout(xaxis=dict(title="Run ke-", dtick=1, showgrid=False),
+                              yaxis=dict(range=[0, 1.02], gridcolor="#EEF2F8", title=None))
+            st.plotly_chart(plot_style(fig, 220), use_container_width=True, config={"displayModeBar": False})
+    with st.expander("Lihat sebagai tabel / markdown untuk README"):
+        st.code(evaluate.to_markdown(res), language="markdown")
+
+
 # ------------------------------------------------------------------- profil
 def page_profil() -> None:
     prefs = load_preferences()
@@ -639,4 +826,4 @@ def _valid_regex(pattern: str) -> bool:
 
 
 {"radar": page_radar, "sosmed": page_sosmed, "tracker": page_tracker, "analitik": page_analitik,
- "profil": page_profil}[page]()
+ "eval": page_eval, "profil": page_profil}[page]()

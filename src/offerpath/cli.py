@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from . import config, cv_profile, db, pipeline
+from . import config, cv_profile, db, evaluate, pipeline
 from .models import STATUS_LABEL
 from .scoring import FLAG_LABEL, grade
 
@@ -52,6 +52,22 @@ def main(argv: list[str] | None = None) -> None:
     fc.add_argument("--goal", default="")
     fc.add_argument("--save", action="store_true", help="save to data/profiles and activate it")
 
+    lb = sub.add_parser("label", help="label jobs for evaluation, or move labels in/out of a CSV (Excel)")
+    lbs = lb.add_subparsers(dest="lcmd", required=True)
+    one = lbs.add_parser("set", help="label one job: 0 not relevant, 1 okay, 2 very relevant")
+    one.add_argument("job_id")
+    one.add_argument("label", type=int, choices=[0, 1, 2])
+    ex = lbs.add_parser("export", help="write the next N queue items to a CSV with an empty label column")
+    ex.add_argument("file")
+    ex.add_argument("-n", type=int, default=150)
+    im = lbs.add_parser("import", help="read labels back from a filled CSV")
+    im.add_argument("file")
+    lbs.add_parser("freeze", help="close the dev set: new labels become held-out test data")
+    ev = sub.add_parser("eval", help="evaluate ranking against your labels (NDCG, precision, AUC, ablation)")
+    ev.add_argument("-k", type=int, default=10)
+    ev.add_argument("--no-embeddings", action="store_true")
+    ev.add_argument("--json", action="store_true")
+    ev.add_argument("--split", choices=["dev", "test", "all"], default="all")
     sub.add_parser("reminders", help="follow-ups due today")
     sub.add_parser("rescore", help="re-score everything after editing the config or switching profile")
 
@@ -108,6 +124,29 @@ def main(argv: list[str] | None = None) -> None:
                 path = config.save_user_profile(profile["profile"]["label"], profile)
                 config.set_active_profile(path.stem)
                 print(f"saved {path} and activated · {pipeline.rescore_all(conn)} jobs re-scored")
+    elif args.cmd == "label":
+        pid = config.active_profile()
+        if args.lcmd == "set":
+            db.set_label(conn, args.job_id, pid, args.label, "cli")
+            print(f"{args.job_id} → {db.LABELS[args.label]} ({pid})")
+        elif args.lcmd == "freeze":
+            print(f"dev set frozen with {db.freeze_dev_set(conn, pid)} labels; new labels go to the test set")
+        elif args.lcmd == "export":
+            with open(args.file, "w", encoding="utf-8", newline="") as fh:
+                fh.write(evaluate.export_label_sheet(conn, pid, args.n))
+            print(f"wrote {args.file} — fill the label column with 0, 1 or 2, then: offerpath label import {args.file}")
+        else:
+            with open(args.file, encoding="utf-8-sig") as fh:
+                res = evaluate.import_label_sheet(conn, pid, fh.read())
+            print(f"saved {res['saved']}, blank {res['skipped']}, errors {len(res['errors'])}")
+            for err in res["errors"][:10]:
+                print("  " + err)
+    elif args.cmd == "eval":
+        res = evaluate.evaluate(conn, k=args.k, embeddings=False if args.no_embeddings else None,
+                                split=None if args.split == "all" else args.split)
+        print(json.dumps(res, indent=2) if args.json else evaluate.to_markdown(res))
+        for note in res["notes"]:
+            print(f"note: {note}", file=sys.stderr)
     elif args.cmd == "reminders":
         items = pipeline.reminders(conn)
         print("\n".join(f"• {i['company']} — {i['title']}: {i['text']}" for i in items) or "nothing due 🎉")
