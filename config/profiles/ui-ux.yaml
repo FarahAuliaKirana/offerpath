@@ -1,0 +1,41 @@
+# Profile: UI/UX & Product Design internships
+profile:
+  label: "UI/UX Designer"
+  description: "UI/UX, Product Design, UX Research"
+
+search:
+  terms:
+    - "UI/UX Designer intern"
+    - "Product Designer intern"
+    - "magang UI UX"
+    - "UX Researcher intern"
+
+roles:
+  - {pattern: "ui.?/?.?ux|ux.?/?.?ui|product design", fit: 1.0, label: "Product Designer"}
+  - {pattern: "ui designer|ux designer|interaction design|user interface|user experience", fit: 1.0, label: "UI/UX Designer"}
+  - {pattern: "ux research|user research|usability", fit: 0.95, label: "UX Researcher"}
+  - {pattern: "ux writer|content design", fit: 0.75, label: "UX Writer"}
+  - {pattern: "visual design|graphic design|web design", fit: 0.6, label: "Visual Designer"}
+  - {pattern: "front.?end", fit: 0.4, label: "Frontend"}
+
+role_exclude: "account executive|sales|recruit|legal|finance|accountant|interior design|fashion design"
+
+my_skills:
+  - figma
+  - prototyping
+  - wireframe
+  - user research
+  - usability testing
+  - design system
+  - adobe xd
+  - illustrator
+  - html
+  - css
+
+goal:
+  label: "Bonus portofolio desain"
+  signals:
+    - {pattern: "design system|component library", points: 0.3, label: "Design system"}
+    - {pattern: "user research|usability|interview|persona", points: 0.3, label: "Riset pengguna"}
+    - {pattern: "product|data.?driven|a/b test|metrics", points: 0.2, label: "Product thinking"}
+    - {pattern: "english|global|international|remote", points: 0.2, label: "Tim global"}

@@ -39,7 +39,7 @@ def _plan(prefs: dict, enabled: dict) -> Iterator[tuple[str, str, Callable[[], I
         if enabled.get(name):
             for term in s["terms"]:
                 yield (name, term, lambda f=fn, t=term: f(t, "Indonesia", n))
-    if enabled.get("careers"):
+    if enabled.get("careers") and prefs.get("careers"):
         c = prefs["careers"]
         yield ("careers", f"{sum(len(v) for v in c['boards'].values())} career pages",
                lambda: careers.fetch_boards(c["boards"], c["keep_title"]))
@@ -83,7 +83,7 @@ def add_post(conn: sqlite3.Connection, text: str, source: str = "instagram", url
 
 
 def rescore_all(conn: sqlite3.Connection) -> int:
-    """Re-score every stored job (after editing preferences.yaml)."""
+    """Re-score every stored job (after editing the config or switching profile)."""
     load_preferences.cache_clear()
     prefs = load_preferences()
     rows = conn.execute("SELECT * FROM jobs").fetchall()
@@ -91,6 +91,14 @@ def rescore_all(conn: sqlite3.Connection) -> int:
         db.set_score(conn, r["id"], score_job(db.row_to_job(r), prefs), commit=False)
     conn.commit()
     return len(rows)
+
+
+def needs_rescore(conn: sqlite3.Connection) -> bool:
+    """True when stored scores were computed under a different profile."""
+    pid = load_preferences()["profile"]["id"]
+    row = conn.execute("SELECT 1 FROM jobs WHERE breakdown IS NOT NULL AND "
+                       "COALESCE(json_extract(breakdown, '$.profile'), '') != ? LIMIT 1", (pid,)).fetchone()
+    return row is not None
 
 
 def reminders(conn: sqlite3.Connection, today: date | None = None) -> list[dict]:

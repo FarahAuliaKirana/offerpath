@@ -1,0 +1,74 @@
+# Profile: AI / ML Engineer & Data Scientist internships
+profile:
+  label: "AI / ML Engineer"
+  description: "AI Engineer, ML Engineer, Data Scientist, LLM, Computer Vision"
+
+search:
+  terms:
+    - "AI Engineer intern"
+    - "Machine Learning intern"
+    - "Data Scientist intern"
+    - "magang data scientist"
+    - "magang AI"
+    - "LLM engineer intern"
+    - "Computer Vision intern"
+    - "MLOps intern"
+
+# Role relevance → fraction of role_fit. Matched against the title first,
+# then the description (description matches earn half).
+roles:
+  - {pattern: "ai engineer|artificial intelligence|genai|generative ai|llm|large language", fit: 1.0, label: "AI Engineer"}
+  - {pattern: "machine learning|\\bml\\b|deep learning|mlops", fit: 1.0, label: "ML Engineer"}
+  - {pattern: "computer vision|\\bnlp\\b|natural language|speech", fit: 0.95, label: "AI Specialist"}
+  - {pattern: "data scien", fit: 0.9, label: "Data Scientist"}
+  - {pattern: "\\bai\\b|a\\.i\\.", fit: 0.6, label: "AI (general)"}
+  - {pattern: "research (engineer|scientist)|ai research", fit: 0.9, label: "Research"}
+  - {pattern: "data engineer|analytics engineer", fit: 0.6, label: "Data Engineer"}
+  - {pattern: "data analy|business intelligence|\\bbi\\b", fit: 0.45, label: "Data Analyst"}
+  - {pattern: "software engineer|backend|python developer", fit: 0.35, label: "Software Eng"}
+
+# Titles that are not engineering/data roles even if they mention AI → role fit 0.
+role_exclude: "account executive|sales|marketing|recruit|legal|counsel|finance|accountant|customer success|outcomes manager|demand planning|operations|partnership|communications|policy"
+
+# Your own skills — matched against the job text.
+my_skills:
+  - python
+  - sql
+  - pandas
+  - scikit-learn
+  - pytorch
+  - tensorflow
+  - langchain
+  - langgraph
+  - llm
+  - rag
+  - postgres
+  - docker
+  - git
+  - fastapi
+  - streamlit
+  - gemini
+  - matlab
+  - iot
+  - computer vision
+
+# Career-goal bonus: experience that makes the CV competitive for US AI
+# companies within 1–2 years ("Silicon Valley runway").
+goal:
+  label: "Bonus SV runway"
+  signals:
+    - {pattern: "llm|genai|generative|\\brag\\b|agentic|ai agent|langchain|transformer|fine-tun", points: 0.35, label: "Stack GenAI/LLM"}
+    - {pattern: "mlops|kubernetes|aws|gcp|azure|deploy|production", points: 0.2, label: "Production/MLOps"}
+    - {pattern: "global|international|singapore|united states|usa|silicon valley|san francisco|remote", points: 0.2, label: "Tim global"}
+    - {pattern: "research|paper|publication|neurips|icml|cvpr|acl", points: 0.15, label: "Riset/publikasi"}
+    - {pattern: "english|bahasa inggris", points: 0.1, label: "Kerja dalam English"}
+
+# Company career pages to watch — the "Silicon Valley watchlist".
+# provider → {board token: display name}. Token = the slug in the board URL.
+careers:
+  keep_title: "\\bintern(ship)?\\b|new grad|graduate|machine learning|\\bml\\b|ai engineer|research (engineer|scientist)|applied (ai|ml|scien)|data scien|\\bllm"
+  boards:
+    greenhouse: {anthropic: Anthropic, databricks: Databricks, scaleai: Scale AI, togetherai: Together AI, xendit: Xendit}
+    lever: {palantir: Palantir, ninjavan: Ninja Van}
+    ashby: {openai: OpenAI, cohere: Cohere, perplexity: Perplexity, langchain: LangChain, elevenlabs: ElevenLabs, modal: Modal, replit: Replit}
+

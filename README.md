@@ -1,18 +1,29 @@
 # Offerpath
 
-**Explainable job intelligence for AI/ML internships.** Offerpath pulls openings from
-seven job platforms and a watchlist of AI-company career pages, extracts structured data
-from unstructured social-media posts with an LLM, ranks every opening with a transparent
-scoring model, and tracks each application through the hiring funnel.
+**Explainable job intelligence for internship hunting.** Offerpath pulls openings from
+seven job platforms and a watchlist of company career pages, builds a personal search
+profile from your CV with an LLM, ranks every opening with a transparent scoring model,
+and tracks each application through the hiring funnel.
 
 I built it to run my own search for AI Engineer and Data Scientist internships around
 Jakarta, Bekasi, Cikarang–Karawang and Bandung, and to keep an eye on the
-Silicon Valley companies I'm aiming for.
+Silicon Valley companies I'm aiming for. Everything that is specific to a role lives in a
+**profile**, so it works just as well for data analysts, software engineers or designers.
 
 <!-- Add a screenshot: docs/screenshot.png -->
 
 ## What it does
 
+- **Profiles.** A profile is the set of role keywords, search queries, skills and a
+  career-goal bonus. Four presets ship with it (AI/ML, Data Analyst, Software Engineer,
+  UI/UX). Switching profiles re-scores every stored job.
+- **CV → profile.** Upload a CV (PDF, DOCX or TXT) and Gemini returns a structured
+  `CVProfile` with target roles and title keywords, demonstrated skills, search queries
+  and career-goal signals. You can edit it before saving. The LLM only ever returns plain
+  keywords; Offerpath escapes and joins them into patterns, so a bad answer can't break
+  scoring. Personal data is excluded and generated profiles stay in the gitignored
+  `data/profiles/`. Without an API key, a deterministic fallback matches a skills
+  vocabulary and picks the nearest preset.
 - **Multi-source ingestion.** Eight channels in total:
   - LinkedIn, Indeed and Google Jobs through [JobSpy](https://github.com/speedyapply/JobSpy).
   - Kalibrr, Glints and Dealls, the main Indonesian job platforms.
@@ -61,7 +72,8 @@ Silicon Valley companies I'm aiming for.
 ```
 src/offerpath/
   models.py         Job dataclass, dedupe fingerprint, application stages
-  config.py         preferences.yaml + .env loading
+  config.py         base.yaml + active profile (deep merge), .env loading
+  cv_profile.py     CV → text → CVProfile (Gemini schema / heuristic) → profile YAML
   scoring.py        explainable scoring engine
   db.py             SQLite schema and queries
   pipeline.py       service layer: fetch → score → store, reminders, next-step rules
@@ -74,7 +86,9 @@ src/offerpath/
     careers.py      Greenhouse, Lever, Ashby
     social.py       LLM + heuristic extraction from social-media posts
 app.py              Streamlit dashboard (UI copy in Indonesian)
-config/preferences.yaml
+config/base.yaml          rules shared by every profile (location, pay, companies)
+config/profiles/*.yaml    presets: ai-ml, data-analyst, software-engineer, ui-ux
+data/profiles/*.yaml      profiles generated from CVs (gitignored)
 tests/
 ```
 
@@ -83,7 +97,7 @@ tests/
 ```
 total = role_fit
       + (internship + location + paid + company) × relevance
-      + skill_match + sv_runway_bonus
+      + skill_match + goal_bonus
 
 relevance = 0.5 + 0.5 × role_fit_fraction
 ```
@@ -96,7 +110,7 @@ relevance = 0.5 + 0.5 × role_fit_fraction
 | Company | 15 | Tier 1 (big tech, global AI labs, unicorns, banks) or tier 2 (promising AI startups). Names match on word boundaries, so "EY" never matches "Money". |
 | Internship | 10 | intern / magang / MBKM / graduate program |
 | Skill match | 10 | Overlap with my own skill list (4 or more matches = full) |
-| SV runway | +10 | LLM/GenAI stack, production/MLOps, global team, research, English-speaking work |
+| Career goal | +10 | Defined per profile. For AI/ML it's the "Silicon Valley runway": LLM/GenAI stack, production/MLOps, global team, research, English-speaking work. |
 
 The **relevance multiplier** is the key design choice: a non-AI internship at a big
 company next door must never outrank an ML internship slightly further away. Senior
@@ -122,7 +136,10 @@ uv run offerpath show <job_id>                           # score breakdown + his
 uv run offerpath status <job_id> sudah_daftar --note "applied via referral"
 uv run offerpath reminders
 uv run offerpath add --source instagram < post.txt
-uv run offerpath rescore                                 # after editing preferences.yaml
+uv run offerpath rescore                                 # after editing the config
+uv run offerpath profile list
+uv run offerpath profile use data-analyst                # switch + re-score
+uv run offerpath profile from-cv cv.pdf --goal "..." --save
 ```
 
 ### API
@@ -136,6 +153,9 @@ uv run offerpath rescore                                 # after editing prefere
 | GET | `/applications`, `/applications/{id}/events` | Tracker and history |
 | GET | `/reminders` | Follow-ups due |
 | POST | `/fetch` | Start a scrape in the background |
+| GET | `/profiles` | Presets, CV profiles and the active one |
+| PUT | `/profiles/active` | Switch profile and re-score |
+| POST | `/profiles/from-cv` | Build a profile from an uploaded CV (multipart) |
 
 ## Data sources and ethics
 
@@ -153,6 +173,7 @@ logs the error instead of failing the run.
 
 ## Roadmap
 
+- [x] Search profiles + CV → profile with an LLM
 - [ ] CV ↔ job matching with embeddings, plus an LLM-drafted cover letter per application
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
 - [ ] Fuzzy dedupe for near-identical titles at the same company

@@ -11,16 +11,16 @@ import sqlite3
 from collections.abc import Iterator
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from . import db, pipeline
+from . import config, cv_profile, db, pipeline
 from .config import DEFAULT_DB
 from .models import STATUS_LABEL
 
 app = FastAPI(
     title="Offerpath API",
-    version="0.2.0",
+    version="0.3.0",
     description="Find, rank and track AI/ML internship applications.",
 )
 
@@ -160,3 +160,36 @@ def fetch(body: FetchIn, tasks: BackgroundTasks):
     """Start a scrape in the background (it takes minutes); poll /jobs afterwards."""
     tasks.add_task(_fetch_job, body.sources, getattr(app.state, "db_path", DEFAULT_DB))
     return {"accepted": True, "sources": body.sources or "all enabled"}
+
+
+# ----------------------------------------------------------------- profiles
+class ProfileRef(BaseModel):
+    id: str
+
+
+@app.get("/profiles")
+def profiles():
+    """Preset and CV-generated profiles, plus which one is active."""
+    return {"active": config.active_profile(), "profiles": config.list_profiles()}
+
+
+@app.put("/profiles/active")
+def set_profile(body: ProfileRef, conn: sqlite3.Connection = Depends(get_conn)):
+    """Switch profile and re-score every stored job under it."""
+    try:
+        config.set_active_profile(body.id)
+    except KeyError:
+        raise HTTPException(404, "profile not found")
+    return {"active": body.id, "rescored": pipeline.rescore_all(conn)}
+
+
+@app.post("/profiles/from-cv")
+async def profile_from_cv(cv: UploadFile = File(...), goal: str = Form(""), save: bool = Form(False)):
+    """Build a search profile from a CV (PDF/DOCX/TXT). The CV itself is never stored."""
+    try:
+        text = cv_profile.read_cv(await cv.read(), cv.filename or "cv.txt")
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    profile, method = cv_profile.generate_profile(text, goal)
+    saved = config.save_user_profile(profile["profile"]["label"], profile).stem if save else None
+    return {"method": method, "saved_as": saved, "profile": profile}

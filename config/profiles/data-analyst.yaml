@@ -1,0 +1,44 @@
+# Profile: Data Analyst / Business Intelligence internships
+profile:
+  label: "Data Analyst / BI"
+  description: "Data Analyst, Business Intelligence, Business Analyst, Analytics"
+
+search:
+  terms:
+    - "Data Analyst intern"
+    - "magang data analyst"
+    - "Business Intelligence intern"
+    - "Business Analyst intern"
+    - "Data Analytics intern"
+
+roles:
+  - {pattern: "data analy", fit: 1.0, label: "Data Analyst"}
+  - {pattern: "business intelligence|\\bbi\\b|power bi|tableau|reporting analyst", fit: 0.95, label: "BI Analyst"}
+  - {pattern: "business analy", fit: 0.85, label: "Business Analyst"}
+  - {pattern: "product analy|marketing analy|growth analy|insight", fit: 0.85, label: "Product/Marketing Analyst"}
+  - {pattern: "data scien", fit: 0.75, label: "Data Scientist"}
+  - {pattern: "analytics engineer|data engineer", fit: 0.6, label: "Data Engineer"}
+  - {pattern: "\\banalyst\\b|analytics", fit: 0.5, label: "Analyst (general)"}
+
+role_exclude: "account executive|sales|recruit|legal|counsel|customer service|telemarketing|admin(istrasi)?\\b"
+
+my_skills:
+  - sql
+  - excel
+  - google sheets
+  - python
+  - pandas
+  - statistics
+  - tableau
+  - power bi
+  - looker
+  - data visualization
+
+goal:
+  label: "Bonus analytics stack"
+  signals:
+    - {pattern: "bigquery|snowflake|dbt|redshift|data warehouse|airflow", points: 0.35, label: "Modern data stack"}
+    - {pattern: "a/b test|experiment|hypothesis|causal", points: 0.25, label: "Experimentation"}
+    - {pattern: "stakeholder|business impact|decision", points: 0.2, label: "Business impact"}
+    - {pattern: "python|\\br\\b|pandas", points: 0.1, label: "Scripting"}
+    - {pattern: "english|global|international|regional", points: 0.1, label: "Tim global"}

@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import html
 import json
+import os
+import re
 from datetime import date
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from offerpath import db, pipeline
+from offerpath import config, cv_profile, db, pipeline
 from offerpath.config import load_preferences
 from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
 from offerpath.scoring import FLAG_LABEL, grade
@@ -102,9 +104,9 @@ SOURCE_LABEL = {"linkedin": "LinkedIn", "indeed": "Indeed", "google": "Google Jo
 TIER = {"tier1": ("Perusahaan besar", "blue"), "tier2": ("Startup potensial", "ok"), "unknown": ("Belum dikenal", "")}
 PAID = {"paid": ("Dibayar", "ok"), "unpaid": ("Unpaid", "bad"), "unknown": ("Gaji tidak disebut", "")}
 PART_LABEL = {"role_fit": "Kecocokan role", "internship": "Magang", "location": "Lokasi", "paid": "Kompensasi",
-              "company": "Perusahaan", "skill_match": "Skill match", "sv_runway_bonus": "Bonus SV runway"}
+              "company": "Perusahaan", "skill_match": "Skill match", "goal_bonus": "Bonus karier"}
 FETCH_SOURCES = {"jobspy": "LinkedIn · Indeed · Google", "kalibrr": "Kalibrr", "glints": "Glints",
-                 "dealls": "Dealls", "careers": "Career page (OpenAI, Anthropic, …)"}
+                 "dealls": "Dealls", "careers": "Career page perusahaan"}
 
 
 def e(x) -> str:
@@ -130,11 +132,15 @@ def stats(items: list[tuple[str, str, str]]) -> None:
 
 
 def bars_html(breakdown: dict) -> str:
-    w = load_preferences()["weights"]
+    prefs = load_preferences()
+    w = prefs["weights"]
+    labels = {**PART_LABEL, "goal_bonus": prefs["goal"]["label"]}
     rows = []
     for k, p in breakdown["parts"].items():
-        pct = max(0, min(100, p["score"] / w[k] * 100)) if w.get(k) else 0
-        rows.append(f'<div class="row"><div class="lbl">{PART_LABEL[k]}</div><div class="track">'
+        if not w.get(k):  # component switched off by the profile (e.g. internship for full-time)
+            continue
+        pct = max(0, min(100, p["score"] / w[k] * 100))
+        rows.append(f'<div class="row"><div class="lbl">{e(labels.get(k, k))}</div><div class="track">'
                     f'<div class="fill" style="width:{pct:.0f}%"></div></div>'
                     f'<div class="val">{p["score"]:.1f}/{w[k]}</div><div class="why">{e(p["reason"])}</div></div>')
     return f'<div class="bars">{"".join(rows)}</div>'
@@ -177,6 +183,8 @@ def get_conn():
 
 
 conn = get_conn()
+if pipeline.needs_rescore(conn):  # scores were computed under another profile
+    pipeline.rescore_all(conn)
 
 
 def jobs_df() -> pd.DataFrame:
@@ -195,13 +203,25 @@ def jobs_df() -> pd.DataFrame:
 
 # ----------------------------------------------------------------- sidebar
 PAGES = {"radar": "Radar lowongan", "sosmed": "Tambah dari sosmed", "tracker": "Tracker lamaran",
-         "analitik": "Analitik"}
+         "analitik": "Analitik", "profil": "Profil & CV"}
 reminders = pipeline.reminders(conn)
 apps_all = db.list_applications(conn)
 
 with st.sidebar:
     st.html('<div class="brand"><div class="tile">OP</div><div><b>Offerpath</b>'
-            '<span>AI internship tracker</span></div></div>')
+            '<span>Internship tracker</span></div></div>')
+    profiles = {p["id"]: p for p in config.list_profiles()}
+    active_pid = config.active_profile()
+    st.html('<div class="side-label">Profil aktif</div>')
+    picked = st.selectbox("Profil", list(profiles), index=list(profiles).index(active_pid),
+                          format_func=lambda k: profiles[k]["label"] + (" ·  CV" if profiles[k]["custom"] else ""),
+                          label_visibility="collapsed")
+    if picked != active_pid:
+        config.set_active_profile(picked)
+        n_rescored = pipeline.rescore_all(conn)
+        st.session_state.sel = None
+        st.toast(f"Profil diganti ke {profiles[picked]['label']} · {n_rescored} lowongan dinilai ulang")
+        st.rerun()
     st.html('<div class="side-label">Menu</div>')
     page = st.radio("Menu", list(PAGES), format_func=lambda k: PAGES[k] + (
         f"  ·  {len(reminders)}" if k == "tracker" and reminders else ""), label_visibility="collapsed")
@@ -209,7 +229,8 @@ with st.sidebar:
     st.html('<div class="side-label">Ambil lowongan baru</div>')
     with st.expander("Atur & jalankan scraping"):
         prefs = load_preferences()
-        srcs = st.multiselect("Sumber", list(FETCH_SOURCES), default=[k for k, v in prefs["sources"].items() if v],
+        avail = [k for k in FETCH_SOURCES if k != "careers" or prefs.get("careers")]
+        srcs = st.multiselect("Sumber", avail, default=[k for k in avail if prefs["sources"].get(k)],
                               format_func=FETCH_SOURCES.get)
         terms = st.multiselect("Kata kunci", prefs["search"]["terms"], default=prefs["search"]["terms"][:3])
         locs = st.multiselect("Lokasi (LinkedIn/Indeed/Google)", prefs["search"]["locations"],
@@ -223,7 +244,7 @@ with st.sidebar:
                 box.update(label=f"Selesai · {res.get('fetched', 0)} diambil, {res.get('new', 0)} baru"
                                  + (f", {len(res['errors'])} sumber gagal" if res["errors"] else ""),
                            state="complete" if not res["errors"] else "error")
-    if st.button("Hitung ulang skor", use_container_width=True, help="Setelah mengubah config/preferences.yaml"):
+    if st.button("Hitung ulang skor", use_container_width=True, help="Setelah mengubah file config/profil"):
         st.toast(f"{pipeline.rescore_all(conn)} lowongan dinilai ulang")
 
     total_jobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE hidden = 0").fetchone()[0]
@@ -519,4 +540,103 @@ def page_analitik() -> None:
                      hide_index=True, use_container_width=True)
 
 
-{"radar": page_radar, "sosmed": page_sosmed, "tracker": page_tracker, "analitik": page_analitik}[page]()
+# ------------------------------------------------------------------- profil
+def page_profil() -> None:
+    prefs = load_preferences()
+    meta = prefs["profile"]
+    header("Profil & CV", "Profil menentukan role, kata kunci pencarian, skill, dan bonus karier yang dipakai untuk "
+                          "menilai setiap lowongan. Ganti profil di sidebar, atau buat profil sendiri dari CV.")
+    left, right = st.columns([1, 1.1], gap="large")
+
+    with left, st.container(border=True):
+        roles = "".join(f'<div class="row"><div class="lbl">{e(r["label"])}</div><div class="track"><div class="fill" '
+                        f'style="width:{r["fit"] * 100:.0f}%"></div></div><div class="val">{r["fit"]:.2f}</div></div>'
+                        for r in prefs["roles"])
+        signals = "".join(chip(f'{g["label"]} · {g["points"]:.2f}') for g in prefs["goal"]["signals"])
+        careers = prefs.get("careers", {}).get("boards", {})
+        n_boards = sum(len(v) for v in careers.values())
+        st.html(
+            f'<div class="eyebrow">Profil aktif</div><p class="detail-title">{e(meta.get("label", meta["id"]))}</p>'
+            f'<div class="job-meta">{e(meta.get("description", ""))}</div>'
+            f'<div class="side-label" style="color:var(--muted)">Kata kunci pencarian</div>'
+            f'<div class="chips">{"".join(chip(t, "blue") for t in prefs["search"]["terms"])}</div>'
+            f'<div class="side-label" style="color:var(--muted)">Role target &amp; bobot</div><div class="bars">{roles}</div>'
+            f'<div class="side-label" style="color:var(--muted)">Skill yang dicocokkan</div>'
+            f'<div class="chips">{"".join(chip(s) for s in prefs["my_skills"])}</div>'
+            f'<div class="side-label" style="color:var(--muted)">{e(prefs["goal"]["label"])}</div>'
+            f'<div class="chips">{signals or chip("—")}</div>'
+            f'<div class="side-label" style="color:var(--muted)">Career page dipantau</div>'
+            f'<div class="note">{n_boards} perusahaan' + (f' — {e(", ".join(n for v in careers.values() for n in v.values()))}'
+                                                         if n_boards else "") + '</div>')
+
+    with right:
+        with st.container(border=True):
+            st.html('<div class="eyebrow">Buat profil dari CV</div><div class="note" style="margin:4px 0 6px">'
+                    'Upload CV, lalu sistem menyusun role target, skill, kata kunci pencarian dan bonus karier yang '
+                    'cocok. Kamu bisa mengedit hasilnya sebelum disimpan.</div>')
+            up = st.file_uploader("CV (PDF, DOCX, atau TXT)", type=["pdf", "docx", "txt"])
+            goal = st.text_input("Tujuan karier (opsional)",
+                                 placeholder="mis. jadi Data Engineer di perusahaan global dalam 2 tahun")
+            if os.getenv("GEMINI_API_KEY"):
+                st.caption("Teks CV dikirim ke Gemini API untuk dianalisis. Nama, kontak, dan alamat tidak ikut "
+                           "disimpan; profil hanya disimpan lokal di `data/profiles/`.")
+            else:
+                st.caption("`GEMINI_API_KEY` belum diisi, jadi profil dibuat dengan pencocokan skill sederhana "
+                           "(memilih preset terdekat). Isi key di `.env` untuk hasil yang jauh lebih personal.")
+            if st.button("Analisis CV", type="primary", disabled=up is None, icon=":material/auto_awesome:"):
+                try:
+                    text = cv_profile.read_cv(up.getvalue(), up.name)
+                except ValueError as err:
+                    st.error(str(err))
+                else:
+                    with st.spinner("Membaca CV dan menyusun profil…"):
+                        st.session_state.cv_draft, st.session_state.cv_method = cv_profile.generate_profile(text, goal)
+
+        draft = st.session_state.get("cv_draft")
+        if draft:
+            with st.form("save_profile", border=True):
+                st.html(f'<div class="eyebrow">Hasil analisis · {e(st.session_state.cv_method)}</div>'
+                        f'<div class="note">{e(draft["profile"]["description"])} · mencari: '
+                        f'{"magang" if draft["profile"]["looking_for"] == "internship" else "kerja full-time"}</div>')
+                label = st.text_input("Nama profil", draft["profile"]["label"])
+                terms = st.text_area("Kata kunci pencarian (satu per baris)", "\n".join(draft["search"]["terms"]),
+                                     height=130)
+                skills = st.text_area("Skill (pisahkan dengan koma)", ", ".join(draft["my_skills"]), height=90)
+                roles_df = st.data_editor(
+                    pd.DataFrame(draft["roles"])[["label", "pattern", "fit"]], hide_index=True, num_rows="dynamic",
+                    use_container_width=True,
+                    column_config={"label": "Role", "pattern": "Kata kunci di judul (pisahkan dengan |)",
+                                   "fit": st.column_config.NumberColumn("Bobot", min_value=0.0, max_value=1.0,
+                                                                        step=0.05)})
+                if st.form_submit_button("Simpan & aktifkan", type="primary", use_container_width=True):
+                    roles = [{"label": str(r.label), "pattern": str(r.pattern).strip().lower(), "fit": float(r.fit)}
+                             for r in roles_df.dropna().itertuples() if str(r.pattern).strip()]
+                    bad = [r["label"] for r in roles if not _valid_regex(r["pattern"])]
+                    if bad or not roles:
+                        st.error("Kata kunci role tidak valid: " + ", ".join(bad) if bad else "Isi minimal satu role.")
+                    else:
+                        draft = {**draft, "profile": {**draft["profile"], "label": label},
+                                 "search": {"terms": [x.strip() for x in terms.splitlines() if x.strip()]},
+                                 "my_skills": [x.strip().lower() for x in skills.split(",") if x.strip()],
+                                 "roles": roles}
+                        path = config.save_user_profile(label, draft)
+                        config.set_active_profile(path.stem)
+                        n_rescored = pipeline.rescore_all(conn)
+                        del st.session_state["cv_draft"]
+                        st.toast(f"Profil '{label}' aktif · {n_rescored} lowongan dinilai ulang")
+                        st.rerun()
+            if st.button("Buang hasil", use_container_width=True):
+                del st.session_state["cv_draft"]
+                st.rerun()
+
+
+def _valid_regex(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+        return True
+    except re.error:
+        return False
+
+
+{"radar": page_radar, "sosmed": page_sosmed, "tracker": page_tracker, "analitik": page_analitik,
+ "profil": page_profil}[page]()

@@ -5,7 +5,9 @@ import argparse
 import json
 import sys
 
-from . import db, pipeline
+import yaml
+
+from . import config, cv_profile, db, pipeline
 from .models import STATUS_LABEL
 from .scoring import FLAG_LABEL, grade
 
@@ -40,8 +42,18 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("status", choices=list(STATUS_LABEL))
     st.add_argument("--note", default="")
 
+    pr = sub.add_parser("profile", help="list / switch profiles, or build one from a CV")
+    prs = pr.add_subparsers(dest="pcmd", required=True)
+    prs.add_parser("list")
+    use = prs.add_parser("use")
+    use.add_argument("profile_id")
+    fc = prs.add_parser("from-cv")
+    fc.add_argument("file")
+    fc.add_argument("--goal", default="")
+    fc.add_argument("--save", action="store_true", help="save to data/profiles and activate it")
+
     sub.add_parser("reminders", help="follow-ups due today")
-    sub.add_parser("rescore", help="re-score everything after editing preferences.yaml")
+    sub.add_parser("rescore", help="re-score everything after editing the config or switching profile")
 
     args = p.parse_args(argv)
     conn = db.connect()
@@ -77,6 +89,25 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "status":
         pipeline.change_status(conn, args.job_id, args.status, args.note)
         print(f"ok → {STATUS_LABEL[args.status]}")
+    elif args.cmd == "profile":
+        if args.pcmd == "list":
+            active = config.active_profile()
+            for p in config.list_profiles():
+                mark = "*" if p["id"] == active else " "
+                print(f"{mark} {p['id']:24} {p['label']:28} {'(cv) ' if p['custom'] else ''}{p['description']}")
+        elif args.pcmd == "use":
+            config.set_active_profile(args.profile_id)
+            print(f"active → {args.profile_id} · {pipeline.rescore_all(conn)} jobs re-scored")
+        else:
+            with open(args.file, "rb") as fh:
+                text = cv_profile.read_cv(fh.read(), args.file)
+            profile, method = cv_profile.generate_profile(text, args.goal)
+            print(f"# method: {method}")
+            print(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False, width=120))
+            if args.save:
+                path = config.save_user_profile(profile["profile"]["label"], profile)
+                config.set_active_profile(path.stem)
+                print(f"saved {path} and activated · {pipeline.rescore_all(conn)} jobs re-scored")
     elif args.cmd == "reminders":
         items = pipeline.reminders(conn)
         print("\n".join(f"• {i['company']} — {i['title']}: {i['text']}" for i in items) or "nothing due 🎉")

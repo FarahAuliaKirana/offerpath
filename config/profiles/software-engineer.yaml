@@ -1,0 +1,53 @@
+# Profile: Software Engineering internships
+profile:
+  label: "Software Engineer"
+  description: "Backend, Frontend, Fullstack, Mobile, DevOps"
+
+search:
+  terms:
+    - "Software Engineer intern"
+    - "Backend Engineer intern"
+    - "Frontend Engineer intern"
+    - "Fullstack Developer intern"
+    - "Mobile Developer intern"
+    - "magang programmer"
+
+roles:
+  - {pattern: "software (engineer|developer)|\\bswe\\b", fit: 1.0, label: "Software Engineer"}
+  - {pattern: "back.?end|front.?end|full.?stack", fit: 1.0, label: "Web Engineer"}
+  - {pattern: "mobile|android|\\bios\\b|flutter|react native", fit: 0.9, label: "Mobile Engineer"}
+  - {pattern: "devops|\\bsre\\b|site reliability|cloud engineer|platform engineer", fit: 0.8, label: "DevOps/Cloud"}
+  - {pattern: "web developer|programmer|developer", fit: 0.75, label: "Developer"}
+  - {pattern: "data engineer|machine learning engineer", fit: 0.6, label: "Data/ML Eng"}
+  - {pattern: "\\bqa\\b|quality assurance|test engineer|sdet", fit: 0.55, label: "QA"}
+
+role_exclude: "account executive|sales|recruit|legal|counsel|finance|accountant|customer success|marketing"
+
+my_skills:
+  - javascript
+  - typescript
+  - python
+  - react
+  - node.js
+  - go
+  - java
+  - sql
+  - git
+  - docker
+  - rest api
+
+goal:
+  label: "Bonus engineering"
+  signals:
+    - {pattern: "distributed|microservice|scal(e|ability)|high traffic|kubernetes", points: 0.3, label: "Sistem skala besar"}
+    - {pattern: "ci/cd|unit test|code review|testing", points: 0.2, label: "Engineering practice"}
+    - {pattern: "open source|github", points: 0.15, label: "Open source"}
+    - {pattern: "aws|gcp|azure|cloud", points: 0.15, label: "Cloud"}
+    - {pattern: "english|global|international|remote", points: 0.2, label: "Tim global"}
+
+careers:
+  keep_title: "\\bintern(ship)?\\b|new grad|graduate"
+  boards:
+    greenhouse: {stripe: Stripe, databricks: Databricks, xendit: Xendit}
+    lever: {ninjavan: Ninja Van, palantir: Palantir}
+    ashby: {notion: Notion, replit: Replit}

@@ -41,3 +41,15 @@ def test_ingest_post_heuristic(client, monkeypatch):
     c, _ = client
     r = c.post("/posts", json={"text": "WE'RE HIRING! Data Scientist Intern di PT Prosa AI\nJakarta\nUang saku Rp 3jt"})
     assert r.status_code == 201 and r.json()["extraction"] == "heuristic"
+
+
+def test_profiles_endpoints(client):
+    c, _ = client
+    body = c.get("/profiles").json()
+    assert body["active"] == "ai-ml" and len(body["profiles"]) >= 4
+    assert c.put("/profiles/active", json={"id": "nope"}).status_code == 404
+    cv = ("Mahasiswa semester 6. Pengalaman membuat dashboard Tableau dan Power BI, query SQL, "
+          "analisis data dengan Python pandas. Data Analyst intern di startup.").encode()
+    r = c.post("/profiles/from-cv", files={"cv": ("cv.txt", cv, "text/plain")}, data={"save": "true"})
+    assert r.status_code == 200 and r.json()["saved_as"]
+    assert "tableau" in r.json()["profile"]["my_skills"]

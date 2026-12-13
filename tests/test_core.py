@@ -45,7 +45,7 @@ def test_promising_startup_tier2():
 
 def test_rag_not_matched_inside_words():
     s = score_job(make(title="Data Analyst Intern", description="Average storage usage dashboards"))
-    assert "Stack GenAI/LLM" not in s["parts"]["sv_runway_bonus"]["reason"]
+    assert "Stack GenAI/LLM" not in s["parts"]["goal_bonus"]["reason"]
 
 
 def test_heuristic_social_parse():

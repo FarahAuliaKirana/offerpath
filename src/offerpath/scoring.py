@@ -3,7 +3,7 @@
 Every job gets a 0–100 score (+ bonus) built from independent components. Each
 component carries a human-readable reason, so the UI can show *why* a job ranks
 where it does instead of a black-box number. All rules and weights come from
-config/preferences.yaml. Reason strings are Indonesian because the UI is.
+config/base.yaml + the active profile. Reason strings are Indonesian because the UI is.
 """
 from __future__ import annotations
 
@@ -112,10 +112,10 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
     parts["skill_match"] = {"score": w["skill_match"] * min(len(matched) / 4, 1.0),
                             "reason": ", ".join(matched) or "Tidak ada skill kamu yang disebut"}
 
-    # 7) "Silicon Valley runway" bonus
-    sv = [s for s in prefs["sv_runway"] if _rx(s["pattern"]).search(full)]
-    parts["sv_runway_bonus"] = {"score": w["sv_runway_bonus"] * min(sum(s["points"] for s in sv), 1.0),
-                                "reason": ", ".join(s["label"] for s in sv) or "—"}
+    # 7) Career-goal bonus — defined by the profile (e.g. "Silicon Valley runway")
+    hits = [g for g in prefs["goal"]["signals"] if _rx(g["pattern"]).search(full)]
+    parts["goal_bonus"] = {"score": w["goal_bonus"] * min(sum(g["points"] for g in hits), 1.0),
+                           "reason": ", ".join(g["label"] for g in hits) or "—"}
 
     # Role relevance scales the context components: a non-AI internship at a big
     # company near home must not outrank an ML internship slightly further away.
@@ -146,6 +146,7 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
         "paid": paid,
         "flags": flags,
         "matched_skills": matched,
+        "profile": prefs.get("profile", {}).get("id"),
         "parts": {k: {"score": round(v["score"], 1), "reason": v["reason"]} for k, v in parts.items()},
     }
 
