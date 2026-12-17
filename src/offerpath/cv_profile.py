@@ -42,7 +42,9 @@ def read_cv(data: bytes, filename: str) -> str:
         text = "\n".join([p.text for p in d.paragraphs] + cells)
     else:
         text = data.decode("utf-8", errors="ignore")
-    text = re.sub(r"[ \t]+", " ", text)
+    # Keep tabs and double spaces: they separate a project name from its tech list.
+    text = re.sub(r"[ \t]*\t[ \t]*", "\t", text)
+    text = re.sub(r" {3,}", "  ", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if len(text) < 80:
         raise ValueError("Teks CV terlalu sedikit — kemungkinan PDF hasil scan (gambar). Coba DOCX atau TXT.")

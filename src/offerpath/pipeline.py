@@ -41,8 +41,11 @@ def _plan(prefs: dict, enabled: dict) -> Iterator[tuple[str, str, Callable[[], I
                 yield (name, term, lambda f=fn, t=term: f(t, "Indonesia", n))
     if enabled.get("careers") and prefs.get("careers"):
         c = prefs["careers"]
-        yield ("careers", f"{sum(len(v) for v in c['boards'].values())} career pages",
-               lambda: careers.fetch_boards(c["boards"], c["keep_title"]))
+        for provider, companies in c["boards"].items():  # one step per board: a timeout costs one company
+            for board, spec in (companies or {}).items():
+                name = spec if isinstance(spec, str) else spec["name"]
+                yield ("careers", f"{name} ({provider})",
+                       lambda one={provider: {board: spec}}: careers.fetch_boards(one, c["keep_title"]))
 
 
 def run_fetch(conn: sqlite3.Connection, prefs: dict | None = None, on_progress: Progress = None,

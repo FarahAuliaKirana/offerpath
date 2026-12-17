@@ -27,8 +27,10 @@ Silicon Valley companies I'm aiming for. Everything that is specific to a role l
 - **Multi-source ingestion.** Eight channels in total:
   - LinkedIn, Indeed and Google Jobs through [JobSpy](https://github.com/speedyapply/JobSpy).
   - Kalibrr, Glints and Dealls, the main Indonesian job platforms.
-  - Company career pages through the official Greenhouse, Lever and Ashby APIs. This is
-    where OpenAI, Anthropic, Cohere, Databricks and others post their roles.
+  - Company career pages through the official Greenhouse, Lever, Ashby and
+    SmartRecruiters APIs. Global AI labs (OpenAI, Anthropic, Cohere, Databricks) sit next
+    to Indonesian employers (GoTo, Grab, Xendit, Flip, Alodokter, Stockbit), filtered by
+    country and title before any detail page is fetched.
   - Copy-pasted posts from Instagram, X, Telegram and WhatsApp groups.
 - **LLM extraction.** Gemini, with a Pydantic response schema, turns a messy job caption
   into title, company, location, pay, deadline and requirements. A regex parser takes
@@ -43,6 +45,12 @@ Silicon Valley companies I'm aiming for. Everything that is specific to a role l
   news after 14 days.
 - **Funnel analytics.** Response rate, stage conversion, applications per week, and
   coverage per source.
+- **Grounded cover letters with a guardrail.** See
+  [Cover letters](#cover-letters-that-cant-make-things-up) below.
+- **Daily digest on Telegram.** `offerpath daily` fetches every source, then sends new
+  grade-A openings that are reachable from home, plus follow-ups that are due. A watermark
+  only moves after Telegram accepts the message, so a failed send is retried the next day.
+  `scripts/schedule-windows.ps1` registers it in Task Scheduler.
 - **Two interfaces, one service layer.** A REST API (FastAPI, OpenAPI docs at `/docs`) and
   a Streamlit dashboard. Both are thin layers over the same Python functions.
 
@@ -77,6 +85,8 @@ src/offerpath/
   evaluate.py       labeling queue, rankers, NDCG / precision / AUC, bootstrap CI, ablation
   scoring.py        explainable scoring engine
   db.py             SQLite schema and queries
+  cover_letter.py   evidence retrieval, letter drafting, faithfulness checker, mutation eval
+  notify.py         Telegram digest with a send-then-advance watermark
   pipeline.py       service layer: fetch → score → store, reminders, next-step rules
   api.py            FastAPI app
   cli.py            `offerpath` command
@@ -84,7 +94,7 @@ src/offerpath/
     base.py         HTTP session (browser TLS fingerprint), retries, HTML cleanup
     jobboards.py    LinkedIn / Indeed / Google Jobs (JobSpy)
     indonesia.py    Kalibrr, Glints, Dealls
-    careers.py      Greenhouse, Lever, Ashby
+    careers.py      Greenhouse, Lever, Ashby, SmartRecruiters
     social.py       LLM + heuristic extraction from social-media posts
 app.py              Streamlit dashboard (UI copy in Indonesian)
 config/base.yaml          rules shared by every profile (location, pay, companies)
@@ -179,13 +189,83 @@ v1 is frozen in `config/baselines/v1.yaml`, so every run compares against it.
 The dev set was then frozen. New labels go to a held-out **test set**, and only test-set
 numbers are reported as results.
 
-_Test set: labeling in progress._
+**Held-out test set.** 110 new blind labels, collected after the dev set was frozen
+and scored with the rules as committed in `a469121`. No rule was changed after seeing them.
+
+| Ranker | NDCG@10 (95% CI) | Precision@10 | ROC AUC (95% CI) |
+|---|---|---|---|
+| **Rules v2** | **0.985** (0.85–1.00) | **1.00** | **1.00** (0.99–1.00) |
+| Role match only | 0.903 (0.67–0.99) | 0.90 | 0.98 (0.95–1.00) |
+| Rules v1 | 0.584 (0.17–0.84) | 0.50 | 0.92 (0.86–0.97) |
+| TF-IDF | 0.384 (0.13–0.69) | 0.60 | 0.95 (0.91–0.99) |
+| Random | 0.090 | 0.11 | 0.50 |
+| Newest first | 0.000 | 0.00 | 0.44 |
+
+The test set held 11 relevant jobs out of 110 (0: 99, 1: 5, 2: 6). With the location gate,
+role fit became the component that carries the ranking (−0.13 NDCG when removed),
+which is what an AI/ML job ranker should look like.
+
+**Limitations.**
+- **Small sample.** These are one person's labels with 11 positives, so the intervals
+  are wide at the low end.
+- **Easy negatives.** Many irrelevant jobs are foreign roles that the location gate now
+  makes trivially separable. The harder part of the problem is ordering *local* AI jobs,
+  and that needs more positives to measure well.
+- **Stratification uses the current scores.** The test queue was drawn across quintiles
+  of the v2 score. Labels were blind, but a sample stratified by an independent ranker
+  would be stricter.
+
+## Cover letters that can't make things up
+
+A cover-letter generator's worst failure is a confident claim that isn't true: a skill
+you don't have, an inflated number, or the previous company's name left in. Offerpath
+treats that as the thing to engineer against.
+
+1. **Evidence, not the whole CV.** The CV is split into citable items (`B1`, `B2`, …), one
+   per project bullet. Each item keeps its project's tech-stack line for retrieval.
+2. **Retrieval.** The items closest to the job post are picked with rarity-weighted token
+   overlap. Tools expand to their field, so a YOLOv8 bullet matches a "computer vision"
+   role. A cap of two items per project stops one project from filling the letter.
+3. **Drafting.** With a Gemini key, the model writes from those items only and must cite
+   `[B#]` after every claim. Without a key, a template stitches the evidence sentences
+   together verbatim.
+4. **Checking.** Every draft is audited, whoever wrote it, and an LLM draft that fails
+   gets one repair round with the issues fed back. The checks are:
+   - every technology named must appear in the CV (with aliases such as Go↔golang);
+   - every number must appear in the CV or the job post;
+   - no other company from the database may be named;
+   - the target company must be named;
+   - every citation must exist.
+
+**Measuring the guardrail.** A checker is only useful if it catches real mistakes without
+crying wolf. `offerpath letter-eval` measures this with mutation testing. It drafts
+letters for the 60 top local jobs, injects one failure of each type into each letter, and
+counts how many the checker catches:
+
+| Injected failure | Caught |
+|---|---|
+| Skill not in the CV | 100% |
+| Changed or invented number | 97% |
+| Another company's name | 100% |
+| Target company missing | 100% |
+| **False alarms on the clean letters** | **0%** |
+
+The first run found two problems, and both were fixed:
+- A false alarm: "Rails" in the job title *Software Engineer, Payment Rails* was read as a
+  skill claim. Job titles and company names are now treated as quoted text, not claims.
+- A test-harness bug: the mutation edited digits inside an ID instead of a figure.
+
+The remaining 3% miss is a real limitation. A made-up figure that happens to appear in the
+job post ("cut costs by 37%" when the post mentions 37) passes, because numbers are
+checked against the post as well as the CV. The check is lexical, so it catches fabricated
+facts. It does not catch exaggerated framing of true facts; that still needs a human read
+before sending.
 
 ## Running it
 
 ```bash
 uv sync
-cp .env.example .env                         # optional: GEMINI_API_KEY
+cp .env.example .env                         # optional: GEMINI_API_KEY, TELEGRAM_BOT_TOKEN/CHAT_ID
 uv run streamlit run app.py                  # dashboard → http://localhost:8501
 uv run uvicorn offerpath.api:app --reload    # REST API  → http://localhost:8000/docs
 uv run pytest
@@ -207,6 +287,17 @@ uv run offerpath profile use data-analyst                # switch + re-score
 uv run offerpath profile from-cv cv.pdf --goal "..." --save
 uv run offerpath label set <job_id> 2                    # relevance label for evaluation
 uv run offerpath eval -k 10 --no-embeddings
+uv run offerpath cv set cv.pdf                           # stored locally in data/cv.txt
+uv run offerpath letter <job_id> [--lang id]             # draft + guardrail report
+uv run offerpath letter-eval                             # mutation test of the guardrail
+uv run offerpath notify chat-id                          # after messaging your bot once
+uv run offerpath daily [--dry-run]                       # fetch + Telegram digest
+```
+
+Schedule the daily run on Windows (07:30 by default):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\schedule-windows.ps1 -Time 07:30
 ```
 
 ### API
@@ -234,7 +325,7 @@ uv run offerpath eval -k 10 --no-embeddings
 | LinkedIn, Indeed, Google Jobs | JobSpy, public search pages | No login. Run it at most 1–2 times a day; LinkedIn rate-limits (HTTP 429). |
 | Kalibrr, Dealls | The public JSON the sites themselves load | No auth |
 | Glints | `__NEXT_DATA__` on the server-rendered search page | Their GraphQL API ignores search terms from outside the site |
-| Greenhouse, Lever, Ashby | Official public job-board APIs | Documented, unauthenticated |
+| Greenhouse, Lever, Ashby, SmartRecruiters | Official public job-board APIs | Documented, unauthenticated. SmartRecruiters is filtered by country and title before detail calls. |
 | Instagram, X, WhatsApp, Telegram | Copy-paste plus an LLM | Scraping these needs a login and breaks their terms, so they're left out |
 | Jobstreet, Prosple | — | Blocked by Cloudflare bot protection. Not bypassed on purpose; Google Jobs already indexes many Jobstreet listings. |
 
@@ -246,8 +337,9 @@ logs the error instead of failing the run.
 - [x] Search profiles + CV → profile with an LLM
 - [x] Offline ranking evaluation: stratified blind labeling, baselines, bootstrap CI, ablation
 - [ ] Learn component weights from labels and application outcomes (learning to rank)
-- [ ] CV ↔ job matching with embeddings, plus an LLM-drafted cover letter per application
+- [x] Evidence-grounded cover letters with a faithfulness checker and mutation-tested guardrail
+- [ ] CV ↔ job matching with embeddings
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
 - [ ] Fuzzy dedupe for near-identical titles at the same company
-- [ ] Telegram notifications for new grade-A openings
-- [ ] Deploy: Docker, Postgres, scheduled fetch
+- [x] Telegram digest for new grade-A openings + scheduled daily fetch
+- [ ] Deploy: Docker, Postgres

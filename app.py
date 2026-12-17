@@ -14,7 +14,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from offerpath import config, cv_profile, db, evaluate, pipeline
+from offerpath import config, cover_letter, cv_profile, db, evaluate, notify, pipeline
 from offerpath.config import load_preferences
 from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
 from offerpath.scoring import FLAG_LABEL, grade
@@ -98,7 +98,7 @@ st.html(f"<style>{CSS}</style>")
 
 SOURCE_LABEL = {"linkedin": "LinkedIn", "indeed": "Indeed", "google": "Google Jobs", "glassdoor": "Glassdoor",
                 "kalibrr": "Kalibrr", "glints": "Glints", "dealls": "Dealls", "greenhouse": "Career page",
-                "lever": "Career page", "ashby": "Career page", "instagram": "Instagram", "x": "X",
+                "lever": "Career page", "ashby": "Career page", "smartrecruiters": "Career page", "instagram": "Instagram", "x": "X",
                 "linkedin_post": "LinkedIn post", "telegram": "Telegram", "whatsapp": "WhatsApp",
                 "website": "Website", "lainnya": "Lainnya", "manual": "Manual"}
 TIER = {"tier1": ("Perusahaan besar", "blue"), "tier2": ("Startup potensial", "ok"), "unknown": ("Belum dikenal", "")}
@@ -374,6 +374,7 @@ def page_radar() -> None:
             if j["url"]:
                 st.link_button("Buka lowongan", j["url"], use_container_width=True, icon=":material/open_in_new:")
             label_control(sel)
+            letter_panel(sel)
             with st.expander("Deskripsi lengkap"):
                 st.markdown(j["description"] or "_Tidak ada deskripsi._")
 
@@ -549,6 +550,40 @@ SPLIT_LABEL = {"test": "Test set (resmi)", "dev": "Dev set", "all": "Semua label
 def _save_label(job_id: str, origin: str, value=None, key: str | None = None) -> None:
     label = st.session_state.get(key) if key else value
     db.set_label(conn, job_id, load_preferences()["profile"]["id"], label, origin)
+
+
+ISSUE_LABEL = {"unsupported_skill": "Skill tidak ada di CV", "unsupported_number": "Angka tidak ada di CV/lowongan",
+               "wrong_company": "Menyebut perusahaan lain", "missing_company": "Nama perusahaan tidak disebut",
+               "bad_citation": "Rujukan bukti tidak valid"}
+
+
+def letter_panel(job_id: str) -> None:
+    """Draft a cover letter from the stored CV and show the guardrail verdict."""
+    with st.expander("Draf cover letter", icon=":material/edit_document:"):
+        if not cover_letter.load_cv():
+            st.caption("Simpan CV dulu di halaman **Profil & CV** (disimpan lokal, tidak di-commit).")
+            return
+        c1, c2 = st.columns([1, 1.4])
+        lang = c1.segmented_control("Bahasa", ["en", "id"], default="en", key=f"lang_{job_id}",
+                                    format_func={"en": "English", "id": "Indonesia"}.get, label_visibility="collapsed")
+        if c2.button("Buat draf", key=f"mk_{job_id}", use_container_width=True, icon=":material/auto_awesome:"):
+            with st.spinner("Menyusun dari bukti di CV…"):
+                st.session_state[f"letter_{job_id}"] = cover_letter.generate(conn, job_id, lang or "en")
+        res = st.session_state.get(f"letter_{job_id}")
+        if not res:
+            st.caption("Setiap kalimat diambil dari proyek di CV yang paling relevan dengan lowongan ini, lalu dicek "
+                       "otomatis: tidak boleh ada skill, angka, atau nama perusahaan yang tidak didukung CV.")
+            return
+        rep = res["report"]
+        verdict = (chip("Lolos guardrail", "ok") if rep["passed"] else
+                   chip(f'{len(rep["issues"])} masalah', "bad"))
+        issues = "".join(f'<div class="note">• {e(ISSUE_LABEL.get(i["type"], i["type"]))}: <b>{e(i["detail"])}</b>'
+                         f'</div>' for i in rep["issues"])
+        st.html(f'<div class="chips">{verdict}{chip(res["method"])}</div>{issues}')
+        for n in res["notes"]:
+            st.caption(n)
+        st.text_area("Draf", res["letter"], height=320, key=f"txt_{job_id}_{id(res)}", label_visibility="collapsed")
+        st.caption("Bukti yang dipakai: " + " · ".join(dict.fromkeys(ev["source"] for ev in res["evidence"])))
 
 
 def label_control(job_id: str) -> None:
@@ -753,8 +788,22 @@ def page_profil() -> None:
             f'<div class="side-label" style="color:var(--muted)">{e(prefs["goal"]["label"])}</div>'
             f'<div class="chips">{signals or chip("—")}</div>'
             f'<div class="side-label" style="color:var(--muted)">Career page dipantau</div>'
-            f'<div class="note">{n_boards} perusahaan' + (f' — {e(", ".join(n for v in careers.values() for n in v.values()))}'
+            f'<div class="note">{n_boards} perusahaan' + (f' — {e(", ".join(n if isinstance(n, str) else n["name"] for v in careers.values() for n in v.values()))}'
                                                          if n_boards else "") + '</div>')
+        tg = bool(os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"))
+        cv_saved = cover_letter.load_cv() is not None
+        st.html('<div class="side-label" style="color:var(--muted)">Otomatisasi</div><div class="chips">'
+                + chip("Telegram aktif" if tg else "Telegram belum diatur", "ok" if tg else "")
+                + chip("CV tersimpan untuk cover letter" if cv_saved else "CV belum disimpan", "ok" if cv_saved else "")
+                + '</div><div class="note">Jalankan <code>offerpath daily</code> tiap pagi (lihat '
+                  '<code>scripts/schedule-windows.ps1</code>) untuk fetch otomatis + ringkasan lowongan grade A '
+                  'ke Telegram.</div>')
+        if tg and st.button("Kirim pesan uji ke Telegram", icon=":material/send:"):
+            try:
+                notify.send("Offerpath terhubung ✅")
+                st.toast("Terkirim")
+            except Exception as err:
+                st.error(str(err))
 
     with right:
         with st.container(border=True):
@@ -770,6 +819,7 @@ def page_profil() -> None:
             else:
                 st.caption("`GEMINI_API_KEY` belum diisi, jadi profil dibuat dengan pencocokan skill sederhana "
                            "(memilih preset terdekat). Isi key di `.env` untuk hasil yang jauh lebih personal.")
+            keep_cv = st.checkbox("Simpan teks CV secara lokal (`data/cv.txt`) untuk draf cover letter", value=True)
             if st.button("Analisis CV", type="primary", disabled=up is None, icon=":material/auto_awesome:"):
                 try:
                     text = cv_profile.read_cv(up.getvalue(), up.name)
@@ -778,6 +828,9 @@ def page_profil() -> None:
                 else:
                     with st.spinner("Membaca CV dan menyusun profil…"):
                         st.session_state.cv_draft, st.session_state.cv_method = cv_profile.generate_profile(text, goal)
+                    if keep_cv:
+                        cover_letter.save_cv(up.getvalue(), up.name)
+                        st.toast("CV disimpan lokal untuk cover letter")
 
         draft = st.session_state.get("cv_draft")
         if draft:

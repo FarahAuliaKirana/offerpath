@@ -207,3 +207,17 @@ companies:
       - botika
       - lintasarta
 
+# Indonesian tech companies with public ATS boards, watched for every profile.
+# Profiles add their own boards and their own keep_title filter on top (deep merge).
+# Traveloka, Tokopedia and Shopee have no public ATS API: they come in via LinkedIn/Glints.
+careers:
+  keep_title: "\\bintern(ship)?\\b|magang|new grad|graduate|fresh ?grad"
+  boards:
+    lever: {GoToGroup: GoTo Group, lalamove: Lalamove}
+    greenhouse: {xendit: Xendit, kargo: Kargo}
+    ashby: {flip: Flip}
+    smartrecruiters:
+      grab: {name: Grab, country: id}
+      alodokter: {name: Alodokter, country: id}
+      stockbit: {name: Stockbit, country: id}
+      bukuwarung: {name: BukuWarung, country: id}

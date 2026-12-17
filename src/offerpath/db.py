@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS labels (
     PRIMARY KEY (job_id, profile)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS cover_letters (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      TEXT REFERENCES jobs(id),
+    method      TEXT,                        -- template | gemini | gemini+repair
+    letter      TEXT,
+    report      TEXT,                        -- JSON guardrail report
+    created_at  TEXT
+);
 CREATE TABLE IF NOT EXISTS eval_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     profile     TEXT,

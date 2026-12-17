@@ -1,7 +1,8 @@
 """Company career pages through the official public ATS APIs.
 
 Most AI labs and Silicon Valley startups host their job boards on Greenhouse,
-Lever or Ashby, and all three expose a documented, unauthenticated JSON API.
+Lever or Ashby; several Indonesian tech companies (Grab, Alodokter, Stockbit)
+use SmartRecruiters. All four expose a documented, unauthenticated JSON API.
 This is the cleanest source in the project: stable, no scraping, full text.
 """
 from __future__ import annotations
@@ -50,15 +51,48 @@ def ashby(board: str, company: str) -> Iterator[Job]:
         )
 
 
-PROVIDERS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby}
+def smartrecruiters(board: str, company: str, keep: re.Pattern | None = None, country: str = "") -> Iterator[Job]:
+    """The list endpoint has no description, so details are fetched only for postings
+    that pass the title filter (and the country filter: Grab alone has 400+ roles)."""
+    base = f"https://api.smartrecruiters.com/v1/companies/{board}/postings"
+    offset, total = 0, 1
+    while offset < total:
+        page = get_json(f"{base}?limit=100&offset={offset}")
+        total, offset = page.get("totalFound", 0), offset + 100
+        for j in page.get("content", []):
+            loc = j.get("location") or {}
+            if country and loc.get("country") != country:
+                continue
+            if keep and not keep.search(clean(j.get("name"))):
+                continue
+            ad = (get_json(f"{base}/{j['id']}").get("jobAd") or {}).get("sections") or {}
+            text = "\n\n".join(strip_html((ad.get(k) or {}).get("text")) for k in
+                                ("jobDescription", "qualifications", "additionalInformation"))
+            level = ((j.get("experienceLevel") or {}).get("id") or "").replace("_", " ")
+            city = ", ".join(filter(None, [clean(loc.get("city")), "Indonesia" if loc.get("country") == "id"
+                                           else clean(loc.get("country")).upper()]))
+            yield Job(
+                title=clean(j.get("name")), company=company, location=city + (" (remote)" if loc.get("remote") else ""),
+                description=f"Experience level: {level}\n\n{text}", source="smartrecruiters",
+                url=f"https://jobs.smartrecruiters.com/{board}/{j['id']}",
+                date_posted=clean(j.get("releasedDate"))[:10] or None, is_remote=bool(loc.get("remote")),
+            )
 
 
-def fetch_boards(boards: dict[str, dict[str, str]], keep_title: str) -> Iterator[Job]:
+PROVIDERS = {"greenhouse": greenhouse, "lever": lever, "ashby": ashby, "smartrecruiters": smartrecruiters}
+
+
+def fetch_boards(boards: dict[str, dict], keep_title: str) -> Iterator[Job]:
     """Yield only postings whose title matches `keep_title` (regex) — big boards
-    have hundreds of roles and we only care about AI/ML/data and internships."""
+    have hundreds of roles and we only care about relevant ones. A board is
+    `token: "Display name"` or `token: {name: ..., country: id}` (SmartRecruiters)."""
     rx = re.compile(keep_title, re.I)
     for provider, companies in boards.items():
-        for board, company in companies.items():
-            for job in PROVIDERS[provider](board, company):
+        for board, spec in (companies or {}).items():
+            name, country = (spec, "") if isinstance(spec, str) else (spec["name"], spec.get("country", ""))
+            if provider == "smartrecruiters":
+                yield from smartrecruiters(board, name, rx, country)
+                continue
+            for job in PROVIDERS[provider](board, name):
                 if rx.search(job.title):
                     yield job

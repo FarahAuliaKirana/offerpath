@@ -166,3 +166,40 @@ def test_unknown_foreign_city_is_abroad_but_indonesian_cities_are_not():
     for loc in ["Surabaya, Jawa Timur", "Kab. Bekasi", "Remote", "Penjaringan, Jakarta Utara"]:
         flags = score_job(make(location=loc))["flags"]
         assert "abroad" not in flags and "foreign_remote" not in flags, loc
+
+
+def test_smartrecruiters_filters_before_fetching_details(monkeypatch):
+    from offerpath.sources import careers
+    calls = []
+
+    def fake_get_json(url, **kw):
+        calls.append(url)
+        if url.endswith("/p1"):
+            return {"jobAd": {"sections": {"jobDescription": {"text": "<p>Build ML models</p>"}}}}
+        return {"totalFound": 3, "content": [
+            {"id": "p1", "name": "Machine Learning Intern", "location": {"city": "Jakarta", "country": "id"},
+             "experienceLevel": {"id": "internship"}, "releasedDate": "2026-12-01T00:00:00Z"},
+            {"id": "p2", "name": "Machine Learning Intern", "location": {"city": "Singapore", "country": "sg"}},
+            {"id": "p3", "name": "Marketing Lead", "location": {"city": "Jakarta", "country": "id"}}]}
+    monkeypatch.setattr(careers, "get_json", fake_get_json)
+    jobs = list(careers.fetch_boards({"smartrecruiters": {"grab": {"name": "Grab", "country": "id"}}}, r"intern"))
+    assert [j.title for j in jobs] == ["Machine Learning Intern"]
+    assert jobs[0].location == "Jakarta, Indonesia" and "internship" in jobs[0].description
+    assert "Build ML models" in jobs[0].description
+    assert sum(u.endswith(("/p1", "/p2", "/p3")) for u in calls) == 1  # details fetched only for the one that passed both filters
+
+
+def test_one_failing_career_board_does_not_stop_the_others(monkeypatch):
+    from offerpath import db, pipeline
+    from offerpath.models import Job
+    from offerpath.sources import careers
+
+    def fake(board, company):
+        if board == "slow":
+            raise TimeoutError("curl: (28) timed out")
+        return [Job(title="ML Intern", company=company, location="Jakarta", source="lever")]
+    monkeypatch.setitem(careers.PROVIDERS, "lever", fake)
+    prefs = pipeline.load_preferences()
+    prefs = {**prefs, "careers": {"keep_title": "intern", "boards": {"lever": {"slow": "Slow Co", "ok": "Ok Co"}}}}
+    stats = pipeline.run_fetch(db.connect(":memory:"), prefs, sources={"careers": True})
+    assert stats["new"] == 1 and len(stats["errors"]) == 1 and "Slow Co" in stats["errors"][0]

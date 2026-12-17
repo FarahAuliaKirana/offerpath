@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from . import config, cv_profile, db, evaluate, pipeline
+from . import config, cover_letter, cv_profile, db, evaluate, notify, pipeline
 from .models import STATUS_LABEL
 from .scoring import FLAG_LABEL, grade
 
@@ -24,6 +24,27 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--term", action="append", help="override search terms (repeatable)")
     f.add_argument("--location", action="append", help="override JobSpy locations (repeatable)")
     f.add_argument("--results", type=int, help="results per query")
+    cvp = sub.add_parser("cv", help="store your CV locally (data/cv.txt) for cover letters")
+    cvs = cvp.add_subparsers(dest="cvcmd", required=True)
+    cvset = cvs.add_parser("set")
+    cvset.add_argument("file")
+    lt = sub.add_parser("letter", help="draft a cover letter from your CV and audit it for made-up claims")
+    lt.add_argument("job_id")
+    lt.add_argument("--lang", choices=["en", "id"], default="en")
+    lt.add_argument("--no-llm", action="store_true")
+    le = sub.add_parser("letter-eval", help="mutation-test the cover-letter guardrail")
+    le.add_argument("-n", type=int, default=40)
+    dl = sub.add_parser("daily", help="fetch everything, then send the Telegram digest (for Task Scheduler / cron)")
+    dl.add_argument("--min-score", type=float, default=75, help="announce openings at or above this score")
+    dl.add_argument("--dry-run", action="store_true", help="print the digest instead of sending it")
+    dl.add_argument("--no-fetch", action="store_true")
+    nt = sub.add_parser("notify", help="Telegram digest: send now, preview, or find your chat id")
+    nts = nt.add_subparsers(dest="ncmd", required=True)
+    ns = nts.add_parser("send")
+    ns.add_argument("--min-score", type=float, default=75)
+    ns.add_argument("--dry-run", action="store_true")
+    nts.add_parser("chat-id", help="message your bot first, then run this to get TELEGRAM_CHAT_ID")
+    nts.add_parser("test", help="send a short test message")
 
     a = sub.add_parser("add", help="add a job from a social-media post (stdin or --file)")
     a.add_argument("--file")
@@ -80,6 +101,39 @@ def main(argv: list[str] | None = None) -> None:
         sources = {s: True for s in args.source} if args.source else None
         stats = pipeline.run_fetch(conn, on_progress=print, sources=sources, **overrides)
         print(json.dumps(stats, indent=2, ensure_ascii=False))
+    elif args.cmd == "cv":
+        with open(args.file, "rb") as fh:
+            text = cover_letter.save_cv(fh.read(), args.file)
+        print(f"saved {cover_letter.cv_path()} · {len(cover_letter.parse_cv(text))} evidence items")
+    elif args.cmd == "letter":
+        res = cover_letter.generate(conn, args.job_id, args.lang, use_llm=False if args.no_llm else None)
+        print(res["letter"])
+        print(f"\n# method: {res['method']} · guardrail: {'PASS' if res['report']['passed'] else 'FAIL'}")
+        for i in res["report"]["issues"]:
+            print(f"#   {i['type']}: {i['detail']}")
+        for n in res["notes"]:
+            print(f"# note: {n}")
+    elif args.cmd == "letter-eval":
+        res = cover_letter.guardrail_eval(conn, n_jobs=args.n)
+        print(f"{res['n_letters']} clean letters · false-positive rate {res['false_positive_rate']:.2f}")
+        for k, v in res["recall"].items():
+            ex = res["examples"].get(k)
+            print(f"  {k:20} caught {v:.0%}" + (f"   e.g. {ex['detail']}" if ex else ""))
+    elif args.cmd in ("daily", "notify"):
+        if args.cmd == "notify" and args.ncmd == "chat-id":
+            for cid, name in notify.chat_ids() or [("(none)", "send your bot a message first")]:
+                print(f"{cid}\t{name}")
+            return
+        if args.cmd == "notify" and args.ncmd == "test":
+            notify.send("Offerpath terhubung ✅ Ringkasan lowongan akan dikirim ke chat ini.")
+            print("sent")
+            return
+        if args.cmd == "daily" and not args.no_fetch:
+            stats = pipeline.run_fetch(conn, on_progress=print)
+            print(f"fetched {stats.get('fetched', 0)}, new {stats.get('new', 0)}, errors {len(stats['errors'])}")
+        res = notify.run(conn, args.min_score, args.dry_run)
+        print(res["text"] or "nothing to announce" if args.dry_run else
+              f"openings {res['openings']}, reminders {res['reminders']}, sent {res['sent']}")
     elif args.cmd == "add":
         text = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
         job_id, score, method = pipeline.add_post(conn, text, args.source, args.url)
