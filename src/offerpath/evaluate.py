@@ -168,6 +168,23 @@ def bootstrap_ci(scores, labels, ids, k, n=500, seed=7) -> dict[str, tuple[float
     return {"ndcg": pct(nd), "auc": pct(au)}
 
 
+def paired_delta(a, b, labels, ids, k, n=1000, seed=7) -> dict:
+    """Paired bootstrap of NDCG@k(a) - NDCG@k(b) on the same resamples: a fair answer to
+    'is ranker a better than b?' even when their separate intervals overlap."""
+    rng = random.Random(seed)
+    d = []
+    for _ in range(n):
+        s = rng.choices(range(len(labels)), k=len(labels))
+        lb = [labels[i] for i in s]
+        if not any(lb):
+            continue
+        tb = [f"{ids[i]}:{j}" for j, i in enumerate(s)]
+        d.append(ndcg_at_k(_rank([a[i] for i in s], lb, tb), k) - ndcg_at_k(_rank([b[i] for i in s], lb, tb), k))
+    d.sort()
+    return {"mean": sum(d) / len(d), "ci": (d[int(0.025 * len(d))], d[int(0.975 * len(d)) - 1]),
+            "p_better": sum(x > 0 for x in d) / len(d)}
+
+
 BASELINE_DIR = ROOT / "config" / "baselines"
 
 
@@ -272,7 +289,7 @@ def _recency(rows) -> list[float]:
 # ------------------------------------------------------------- evaluation
 ABLATIONS = ["role_fit", "internship", "location", "paid", "company", "skill_match", "goal_bonus"]
 RANKER_LABEL = {"rules": "Rules (Offerpath)", "rules_v1": "Rules v1 (sebelum gate)", "role_only": "Role match saja", "tfidf": "TF-IDF",
-                "embedding": "Embedding (Gemini)", "recency": "Terbaru dulu", "random": "Acak"}
+                "embedding": "Embedding (Gemini)", "ltr": "Bobot hasil belajar (LTR)", "recency": "Terbaru dulu", "random": "Acak"}
 
 
 def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, embeddings: bool | None = None,
@@ -299,6 +316,13 @@ def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, 
     for name, spec in baselines().items():
         old = deep_merge(prefs, spec.get("overrides", {}))
         rankers[name] = lambda old=old: [score_job(db.row_to_job(r), old)["total"] for r in rows]
+    from . import ltr  # numpy-only, imported lazily to keep `evaluate` light
+    model = ltr.load_model(conn, pid)
+    if model:
+        rankers["ltr"] = lambda: ltr.scores(model, rows, prefs)
+        if split != "test":
+            result["notes"].append("LTR dilatih pada label dev: angkanya di dev/all bukan out-of-sample. "
+                                   "Bandingkan di test set.")
     if embeddings is None:
         embeddings = bool(os.getenv("GEMINI_API_KEY"))
     if embeddings:
@@ -306,9 +330,10 @@ def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, 
     else:
         result["notes"].append("Embedding dilewati: GEMINI_API_KEY belum diisi.")
 
+    computed: dict[str, list[float]] = {}
     for name, fn in rankers.items():
         try:
-            scores = fn()
+            scores = computed[name] = fn()
         except Exception as e:  # e.g. embedding quota; the other rankers still run
             result["notes"].append(f"{name} gagal: {type(e).__name__}: {e}"[:200])
             continue
@@ -316,6 +341,9 @@ def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, 
         ci = bootstrap_ci(scores, labels, ids, k)
         m["ndcg_ci"], m["auc_ci"] = ci["ndcg"], ci["auc"]
         result["rankers"][name] = m
+
+    if "ltr" in computed and "rules" in computed:
+        result["ltr_vs_rules"] = paired_delta(computed["ltr"], computed["rules"], labels, ids, k)
 
     rng = random.Random(0)
     rand = [_metrics([rng.random() for _ in rows], labels, ids, k) for _ in range(200)]
@@ -351,4 +379,8 @@ def to_markdown(result: dict) -> str:
     if result["ablation"]:
         lines += ["", f"Ablation (change in NDCG@{k} when one component is switched off):", ""]
         lines += [f"- `{p}`: {d:+.3f}" for p, d in sorted(result["ablation"].items(), key=lambda x: x[1])]
+    if result.get("ltr_vs_rules"):
+        d = result["ltr_vs_rules"]
+        lines += ["", f"LTR vs rules, paired bootstrap: ΔNDCG@{k} {d['mean']:+.3f} "
+                      f"(95% CI {d['ci'][0]:+.3f} to {d['ci'][1]:+.3f}), P(LTR better) = {d['p_better']:.2f}"]
     return "\n".join(lines)

@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from . import config, cover_letter, cv_profile, db, evaluate, notify, pipeline
+from . import config, cover_letter, cv_profile, db, evaluate, ltr, notify, pipeline
 from .models import STATUS_LABEL
 from .scoring import FLAG_LABEL, grade
 
@@ -84,6 +84,11 @@ def main(argv: list[str] | None = None) -> None:
     im = lbs.add_parser("import", help="read labels back from a filled CSV")
     im.add_argument("file")
     lbs.add_parser("freeze", help="close the dev set: new labels become held-out test data")
+    lr = sub.add_parser("ltr", help="learn component weights from your dev labels (pairwise, monotone)")
+    lrs = lr.add_subparsers(dest="lcmd", required=True)
+    lrt = lrs.add_parser("train")
+    lrt.add_argument("--free", action="store_true", help="allow any sign (no monotonic constraint)")
+    lrs.add_parser("show")
     ev = sub.add_parser("eval", help="evaluate ranking against your labels (NDCG, precision, AUC, ablation)")
     ev.add_argument("-k", type=int, default=10)
     ev.add_argument("--no-embeddings", action="store_true")
@@ -195,6 +200,17 @@ def main(argv: list[str] | None = None) -> None:
             print(f"saved {res['saved']}, blank {res['skipped']}, errors {len(res['errors'])}")
             for err in res["errors"][:10]:
                 print("  " + err)
+    elif args.cmd == "ltr":
+        pid = config.active_profile()
+        m = ltr.train(conn, monotone=not args.free) if args.lcmd == "train" else ltr.load_model(conn, pid)
+        if not m:
+            print("no model yet: run `offerpath ltr train`")
+            return
+        print(f"profile {m['profile']} · {m['n_train']} dev labels · L2 {m['l2']} · monotone {m.get('monotone', True)}")
+        print("cv NDCG@10 per L2: " + ", ".join(f"{k}: {v:.3f}" for k, v in m["cv_ndcg"].items()))
+        for d in ltr.weight_table(m):
+            print(f"  {d['feature']:22} {d['weight']:+.3f}")
+        print("next: `offerpath eval --split test` compares it with the rules on held-out labels")
     elif args.cmd == "eval":
         res = evaluate.evaluate(conn, k=args.k, embeddings=False if args.no_embeddings else None,
                                 split=None if args.split == "all" else args.split)

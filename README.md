@@ -86,6 +86,7 @@ src/offerpath/
   scoring.py        explainable scoring engine
   db.py             SQLite schema and queries
   cover_letter.py   evidence retrieval, letter drafting, faithfulness checker, mutation eval
+  ltr.py            learning to rank: pairwise logistic, monotone weights, CV for L2
   notify.py         Telegram digest with a send-then-advance watermark
   pipeline.py       service layer: fetch → score → store, reminders, next-step rules
   api.py            FastAPI app
@@ -205,6 +206,51 @@ The test set held 11 relevant jobs out of 110 (0: 99, 1: 5, 2: 6). With the loca
 role fit became the component that carries the ranking (−0.13 NDCG when removed),
 which is what an AI/ML job ranker should look like.
 
+### Finding 2: learned weights beat hand-tuned ones, but only for what the labels measure
+
+`offerpath ltr train` learns the component weights from the dev labels instead of
+hand-tuning them. The model is deliberately small and explainable:
+
+- **Features.** Each score component as a fraction of its maximum, the log of the gate
+  multiplier, and the penalty flags.
+- **Training.** Pairwise logistic regression (RankNet with a linear scorer) on every pair
+  of dev jobs with different labels.
+- **Regularisation.** The L2 strength is picked by stratified 5-fold cross-validation on
+  the dev labels. The test set is never touched while fitting.
+
+The result is a new weight table, not a black box.
+
+The first unconstrained fit learned **negative** weights for company tier, pay and the
+career-goal bonus. That is a correlation artefact of a small sample: in these labels,
+most top-tier companies and "global team" signals belong to foreign roles labelled 0. A
+ranker that penalises a better-paying, better-known employer contradicts what the user
+asked for. Monotonic sign constraints were added: a component may not lower the score
+and a penalty flag may not raise it. The constrained model also cross-validated better
+(0.885 vs 0.867).
+
+On the held-out test set (CV profile, with the pay-level component included):
+
+| Ranker | NDCG@10 (95% CI) | Precision@10 | ROC AUC |
+|---|---|---|---|
+| **Learned weights (monotone LTR)** | **0.982** (0.84–1.00) | 1.00 | 1.00 |
+| Hand-tuned rules | 0.916 (0.68–1.00) | 1.00 | 1.00 |
+| Role match only | 0.824 (0.64–0.97) | 0.90 | 0.99 |
+
+A paired bootstrap puts the gain at **+0.076 NDCG** (95% CI −0.067 to +0.248). The
+learned model wins in 80% of resamples. That is promising, but not yet significant with 11
+test positives.
+
+The learned weights also say what the labels contain:
+- **Strong:** gate multiplier, location, role fit, the foreign and senior penalties, skill
+  match.
+- **Zero:** pay, company tier, career bonus, internship.
+
+The zeros don't mean those components are unimportant. They mean the labels were given
+for *relevance* and carry no evidence about them. So the hand-tuned rules stay the live
+ranking, because they encode the stated preference for higher pay and trusted employers.
+The learned model is evaluated beside them. The next step is to train on outcomes
+(responses, interviews) instead of relevance labels.
+
 **Limitations.**
 - **Small sample.** These are one person's labels with 11 positives, so the intervals
   are wide at the low end.
@@ -287,6 +333,7 @@ uv run offerpath profile use data-analyst                # switch + re-score
 uv run offerpath profile from-cv cv.pdf --goal "..." --save
 uv run offerpath label set <job_id> 2                    # relevance label for evaluation
 uv run offerpath eval -k 10 --no-embeddings
+uv run offerpath ltr train                               # learn weights from dev labels
 uv run offerpath cv set cv.pdf                           # stored locally in data/cv.txt
 uv run offerpath letter <job_id> [--lang id]             # draft + guardrail report
 uv run offerpath letter-eval                             # mutation test of the guardrail
@@ -316,6 +363,7 @@ powershell -ExecutionPolicy Bypass -File scripts\schedule-windows.ps1 -Time 07:3
 | POST | `/profiles/from-cv` | Build a profile from an uploaded CV (multipart) |
 | PUT | `/jobs/{id}/label` | Relevance label (0/1/2) for the active profile |
 | GET | `/eval/queue` | Next jobs to label, stratified, without scores |
+| POST | `/ltr/train` | Learn component weights from dev labels |
 | POST | `/eval?k=10&embeddings=false` | Run the evaluation: NDCG, precision, AUC, ablation |
 
 ## Data sources and ethics
@@ -336,7 +384,8 @@ logs the error instead of failing the run.
 
 - [x] Search profiles + CV → profile with an LLM
 - [x] Offline ranking evaluation: stratified blind labeling, baselines, bootstrap CI, ablation
-- [ ] Learn component weights from labels and application outcomes (learning to rank)
+- [x] Learn component weights from relevance labels (monotone pairwise LTR, evaluated on the test set)
+- [ ] Learn from application outcomes (response, interview) once there are enough
 - [x] Evidence-grounded cover letters with a faithfulness checker and mutation-tested guardrail
 - [ ] CV ↔ job matching with embeddings
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)

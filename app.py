@@ -14,7 +14,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from offerpath import config, cover_letter, cv_profile, db, evaluate, notify, pipeline
+from offerpath import config, cover_letter, cv_profile, db, evaluate, ltr, notify, pipeline
 from offerpath.config import load_preferences
 from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
 from offerpath.scoring import FLAG_LABEL, grade
@@ -616,6 +616,45 @@ def metric_rows(res: dict) -> str:
     return f'<div class="bars">{"".join(rows)}</div>'
 
 
+FEATURE_LABEL = {"log_gate": "Gerbang lokasi/senioritas (pengali)", "flag:abroad": "Penalti: luar negeri",
+                 "flag:foreign_remote": "Penalti: remote luar negeri", "flag:outside_area": "Penalti: luar area",
+                 "flag:senior": "Penalti: senior", "flag:not_internship": "Penalti: bukan magang",
+                 "flag:unpaid": "Penalti: unpaid", "flag:off_target_role": "Penalti: role tidak relevan"}
+
+
+def ltr_panel(pid: str) -> None:
+    """Train the weights from dev labels and show what the labels say about each component."""
+    model = ltr.load_model(conn, pid)
+    with st.container(border=True):
+        st.html('<div class="eyebrow">Learning to rank · bobot yang dipelajari dari label</div><div class="note" '
+                'style="margin-top:4px">Dilatih hanya dari label <b>dev</b> (pairwise logistic, bobot tidak boleh '
+                'berlawanan arah). Bandingkan dengan aturan manual di <b>test set</b>. Bobot 0 berarti labelmu '
+                'tidak memberi bukti untuk komponen itu, bukan berarti komponennya tidak penting.</div>')
+        c1, c2 = st.columns([1.5, 3])
+        if c1.button("Latih dari label dev", use_container_width=True, icon=":material/model_training:"):
+            try:
+                with st.spinner("Melatih…"):
+                    ltr.train(conn, pid)
+                st.rerun()
+            except ValueError as err:
+                st.error(str(err))
+        if not model:
+            return
+        c2.html(f'<div class="note" style="padding-top:8px">{model["n_train"]} label dev · L2 {model["l2"]} · '
+                f'CV NDCG@10 {model["cv_ndcg"].get(str(model["l2"]), max(model["cv_ndcg"].values())):.3f}'
+                f' · dilatih {e(model["trained_at"][:16].replace("T", " "))} UTC</div>')
+        prefs = load_preferences(pid)
+        labels = {**PART_LABEL, "goal_bonus": prefs["goal"]["label"], **FEATURE_LABEL}
+        table = ltr.weight_table(model)
+        top = max((abs(d["weight"]) for d in table), default=0) or 1
+        rows = "".join(
+            f'<div class="row"><div class="lbl">{e(labels.get(d["feature"], d["feature"]))}</div><div class="track">'
+            f'<div class="fill" style="width:{abs(d["weight"]) / top * 100:.0f}%;'
+            f'{"background:var(--bad)" if d["weight"] < 0 else ""}"></div></div>'
+            f'<div class="val">{d["weight"]:+.2f}</div></div>' for d in table)
+        st.html(f'<div class="bars">{rows}</div>')
+
+
 def ablation_rows(res: dict) -> str:
     prefs = load_preferences()
     labels = {**PART_LABEL, "goal_bonus": prefs["goal"]["label"]}
@@ -743,6 +782,11 @@ def page_eval() -> None:
     m1, m2 = st.columns([1.25, 1], gap="large")
     with m1, st.container(border=True):
         st.html(f'<div class="eyebrow">Perbandingan ranker · NDCG@{res["k"]}</div>{metric_rows(res)}')
+        if res.get("ltr_vs_rules"):
+            d = res["ltr_vs_rules"]
+            st.html(f'<div class="note">LTR vs aturan manual (paired bootstrap): ΔNDCG {d["mean"]:+.3f}, '
+                    f'95% CI {d["ci"][0]:+.3f} s/d {d["ci"][1]:+.3f}; LTR lebih baik di '
+                    f'{d["p_better"]:.0%} resample.</div>')
     with m2, st.container(border=True):
         st.html('<div class="eyebrow">Ablation · kontribusi tiap komponen skor</div><div class="note" '
                 'style="margin-top:4px">Turunnya NDCG kalau satu komponen dimatikan. Positif = komponen itu '
@@ -758,6 +802,7 @@ def page_eval() -> None:
             fig.update_layout(xaxis=dict(title="Run ke-", dtick=1, showgrid=False),
                               yaxis=dict(range=[0, 1.02], gridcolor="#EEF2F8", title=None))
             st.plotly_chart(plot_style(fig, 220), use_container_width=True, config={"displayModeBar": False})
+    ltr_panel(pid)
     with st.expander("Lihat sebagai tabel / markdown untuk README"):
         st.code(evaluate.to_markdown(res), language="markdown")
 

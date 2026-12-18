@@ -218,6 +218,17 @@ def eval_queue(limit: int = Query(10, le=100), conn: sqlite3.Connection = Depend
              "url": r["url"]} for r in evaluate.label_queue(conn, config.active_profile(), limit)]
 
 
+@app.post("/ltr/train")
+def ltr_train(monotone: bool = True, conn: sqlite3.Connection = Depends(get_conn)):
+    """Learn component weights from the active profile's dev labels (pairwise logistic)."""
+    from offerpath import ltr
+    try:
+        m = ltr.train(conn, monotone=monotone)
+    except ValueError as err:
+        raise HTTPException(422, str(err))
+    return {**{k: m[k] for k in ("profile", "n_train", "l2", "cv_ndcg", "monotone")}, "weights": ltr.weight_table(m)}
+
+
 @app.post("/eval")
 def run_eval(k: int = 10, embeddings: bool = False, split: str = Query("all", pattern="^(dev|test|all)$"),
              conn: sqlite3.Connection = Depends(get_conn)):
