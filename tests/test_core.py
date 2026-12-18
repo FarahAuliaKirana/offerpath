@@ -226,3 +226,31 @@ def test_higher_pay_scores_higher_and_amountless_pay_sits_between():
     unknown = paid_part()
     assert unknown < amountless < high
     assert paid_part(desc="Benefit: uang saku Rp 6.000.000 per bulan.") > amountless  # amount found in description
+
+
+def test_row_reads_like_sqlite_row():
+    from offerpath.db import Row
+    r = Row(("id", "score"), ("a1", 9.5))
+    assert r["score"] == 9.5 and r[0] == "a1" and dict(r) == {"id": "a1", "score": 9.5} and list(r) == ["a1", 9.5]
+
+
+def test_placeholders_are_translated_outside_string_literals():
+    from offerpath.db import _QMARK
+    sql = "SELECT * FROM t WHERE a = ? AND b = 'what?' AND c = ?"
+    assert _QMARK.sub("%s", sql) == "SELECT * FROM t WHERE a = %s AND b = 'what?' AND c = %s"
+
+
+def test_copy_database_is_idempotent(tmp_path):
+    from offerpath import db
+    src = db.connect(":memory:")
+    job = Job(title="ML Intern", company="Tokopedia", location="Jakarta")
+    db.upsert_job(src, job, score_job(job))
+    db.set_status(src, job.fingerprint, "sudah_daftar")
+    db.set_label(src, job.fingerprint, "ai-ml", 2)
+    dst = db.connect(tmp_path / "copy.db")
+    assert db.copy_database(src, dst)["jobs"] == 1
+    db.copy_database(src, dst)  # re-run adds nothing
+    assert dst.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    assert db.labels_for(dst, "ai-ml") == {job.fingerprint: 2}
+    db.set_status(dst, job.fingerprint, "tes_online")  # serial ids keep working after the copy
+    assert dst.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2

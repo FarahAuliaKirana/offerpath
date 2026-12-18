@@ -263,7 +263,8 @@ def embedding_scores(conn, rows, prefs) -> list[float]:
     if missing:
         for r, v in zip(missing, _embed_texts([job_text(r) for r in missing])):
             cached[r["id"]] = v
-            conn.execute("INSERT OR REPLACE INTO embeddings VALUES (?,?,?)", (r["id"], EMBED_MODEL, json.dumps(v)))
+            conn.execute("INSERT INTO embeddings (job_id, model, vector) VALUES (?,?,?) ON CONFLICT (job_id, model) "
+                         "DO UPDATE SET vector = excluded.vector", (r["id"], EMBED_MODEL, json.dumps(v)))
         conn.commit()
     q = _embed_texts([profile_text(prefs)])[0]
     return [_cosine(q, cached[r["id"]]) for r in rows]

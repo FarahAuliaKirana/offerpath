@@ -15,7 +15,6 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from pydantic import BaseModel, Field
 
 from . import config, cv_profile, db, evaluate, pipeline
-from .config import DEFAULT_DB
 from .models import STATUS_LABEL
 
 app = FastAPI(
@@ -28,7 +27,7 @@ StatusCode = Literal[tuple(STATUS_LABEL)]  # type: ignore[valid-type]
 
 
 def get_conn() -> Iterator[sqlite3.Connection]:
-    conn = db.connect(app.state.db_path if hasattr(app.state, "db_path") else DEFAULT_DB)
+    conn = db.connect(getattr(app.state, "db_path", None))
     try:
         yield conn
     finally:
@@ -158,7 +157,7 @@ def _fetch_job(sources: list[str] | None, db_path) -> None:
 @app.post("/fetch", status_code=202)
 def fetch(body: FetchIn, tasks: BackgroundTasks):
     """Start a scrape in the background (it takes minutes); poll /jobs afterwards."""
-    tasks.add_task(_fetch_job, body.sources, getattr(app.state, "db_path", DEFAULT_DB))
+    tasks.add_task(_fetch_job, body.sources, getattr(app.state, "db_path", None))
     return {"accepted": True, "sources": body.sources or "all enabled"}
 
 

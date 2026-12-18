@@ -1,0 +1,53 @@
+# Offerpath on Postgres: `docker compose up -d --build`
+#   dashboard → http://localhost:8501     API → http://localhost:8000/docs
+# Secrets (GEMINI_API_KEY, TELEGRAM_*) are read from .env; never baked into the image.
+x-app: &app
+  build: .
+  image: offerpath:latest
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql://offerpath:${POSTGRES_PASSWORD:-offerpath}@db:5432/offerpath
+    TZ: Asia/Jakarta
+  volumes:
+    - ./data:/app/data            # CV text, CV-based profiles, active profile
+  depends_on:
+    db:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: offerpath
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-offerpath}
+      POSTGRES_DB: offerpath
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"     # local only, for `offerpath db migrate` from the host
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U offerpath -d offerpath"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  dashboard:
+    <<: *app
+    ports:
+      - "127.0.0.1:8501:8501"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "offerpath.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  scheduler:
+    <<: *app
+    command: ["offerpath", "scheduler", "--at", "${DAILY_AT:-07:30}"]
+
+volumes:
+  pgdata:

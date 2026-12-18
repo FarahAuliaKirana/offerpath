@@ -1,0 +1,45 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        backend: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: offerpath
+          POSTGRES_PASSWORD: offerpath
+          POSTGRES_DB: offerpath_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U offerpath" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --extra postgres
+      - name: Tests (${{ matrix.backend }})
+        env:
+          OFFERPATH_TEST_DATABASE_URL: ${{ matrix.backend == 'postgres' && 'postgresql://offerpath:offerpath@localhost:5432/offerpath_test' || '' }}
+        run: uv run pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t offerpath:ci .
+      - name: Smoke test against Postgres
+        run: |
+          docker network create net
+          docker run -d --name db --network net -e POSTGRES_USER=offerpath -e POSTGRES_PASSWORD=offerpath \
+            -e POSTGRES_DB=offerpath postgres:17-alpine
+          for i in $(seq 1 30); do docker exec db pg_isready -U offerpath && break; sleep 2; done
+          docker run --rm --network net -e DATABASE_URL=postgresql://offerpath:offerpath@db:5432/offerpath \
+            offerpath:ci offerpath db info

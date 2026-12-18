@@ -132,14 +132,13 @@ def train(conn: sqlite3.Connection, profile: str | None = None, save: bool = Tru
     model = {"profile": pid, "features": FEATURES, "w": w.tolist(), "mean": mu.tolist(), "std": sd.tolist(),
              "l2": l2, "cv_ndcg": cv, "monotone": monotone, "n_train": len(rows), "trained_at": datetime.now(timezone.utc).isoformat()}
     if save:
-        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (MODEL_KEY.format(profile=pid), json.dumps(model)))
-        conn.commit()
+        db.put_meta(conn, MODEL_KEY.format(profile=pid), json.dumps(model))
     return model
 
 
 def load_model(conn: sqlite3.Connection, profile: str) -> dict | None:
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (MODEL_KEY.format(profile=profile),)).fetchone()
-    return json.loads(row["value"]) if row else None
+    value = db.get_meta(conn, MODEL_KEY.format(profile=profile))
+    return json.loads(value) if value else None
 
 
 def scores(model: dict, rows, prefs) -> list[float]:

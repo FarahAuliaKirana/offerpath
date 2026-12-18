@@ -16,7 +16,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 
-from . import pipeline
+from . import db, pipeline
 from .scoring import grade
 
 WATERMARK = "notify:last_first_seen"
@@ -26,11 +26,11 @@ MAX_JOBS = 10
 
 def new_openings(conn: sqlite3.Connection, min_score: float = 75) -> list[sqlite3.Row]:
     """Openings first seen after the watermark, above the threshold, and reachable."""
-    mark = conn.execute("SELECT value FROM meta WHERE key = ?", (WATERMARK,)).fetchone()
+    mark = db.get_meta(conn, WATERMARK)
     rows = conn.execute(
         """SELECT j.* FROM jobs j LEFT JOIN applications a ON a.job_id = j.id
            WHERE j.hidden = 0 AND a.job_id IS NULL AND j.score >= ? AND j.first_seen > ?
-           ORDER BY j.score DESC""", (min_score, mark["value"] if mark else "")).fetchall()
+           ORDER BY j.score DESC""", (min_score, mark or "")).fetchall()
     return [r for r in rows if not UNREACHABLE & set(json.loads(r["breakdown"] or "{}").get("flags", []))]
 
 
@@ -97,6 +97,5 @@ def run(conn: sqlite3.Connection, min_score: float = 75, dry_run: bool = False) 
         send(text)
     newest = conn.execute("SELECT MAX(first_seen) m FROM jobs").fetchone()["m"]
     if not dry_run and newest:  # only after a successful send (send raises otherwise)
-        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (WATERMARK, newest))
-        conn.commit()
+        db.put_meta(conn, WATERMARK, newest)
     return {"openings": len(openings), "reminders": len(due), "sent": bool(text) and not dry_run, "text": text}

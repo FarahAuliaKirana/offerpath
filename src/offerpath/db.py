@@ -1,7 +1,18 @@
-"""SQLite storage: jobs, applications, an append-only status event log, relevance labels and eval runs."""
+"""Storage: jobs, applications, an append-only status event log, relevance labels and eval runs.
+
+Two backends behind one interface:
+- SQLite (default): a single file in data/, zero setup, used by the laptop install and tests.
+- Postgres: set DATABASE_URL=postgresql://... (the Docker deployment does).
+
+The rest of the code writes portable SQL with `?` placeholders and reads rows by column
+name or index. `PgConnection` adapts psycopg to that sqlite3-style interface, so no
+caller needs to know which database it is talking to.
+"""
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -86,8 +97,84 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def connect(path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
-    path = Path(path)
+class Row:
+    """A result row readable as row["col"], row[0], dict(row) and by iteration (like sqlite3.Row)."""
+    __slots__ = ("_keys", "_values", "_index")
+
+    def __init__(self, keys: tuple[str, ...], values: tuple):
+        self._keys, self._values = keys, values
+        self._index = {k: i for i, k in enumerate(keys)}
+
+    def __getitem__(self, key):
+        return self._values[key] if isinstance(key, int) else self._values[self._index[key]]
+
+    def keys(self):
+        return list(self._keys)
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def __repr__(self):
+        return f"Row({dict(zip(self._keys, self._values))!r})"
+
+
+_QMARK = re.compile(r"\?(?=(?:[^']*'[^']*')*[^']*$)")  # a ? outside single-quoted literals
+
+
+class PgConnection:
+    """Just enough of sqlite3.Connection on top of psycopg: execute/commit/executescript."""
+    backend = "postgres"
+
+    def __init__(self, url: str):
+        import psycopg
+
+        def row_factory(cursor):
+            keys = tuple(c.name for c in cursor.description or ())
+            return lambda values: Row(keys, values)
+        # Autocommit: the app is single-user and every write is a short statement; it also
+        # keeps a long-lived dashboard connection from sitting "idle in transaction".
+        self._conn = psycopg.connect(url, autocommit=True, row_factory=row_factory)
+
+    def execute(self, sql: str, params=()):
+        return self._conn.execute(_QMARK.sub("%s", sql), tuple(params))
+
+    def executescript(self, script: str) -> None:
+        self._conn.execute(script)
+
+    def commit(self) -> None:  # autocommit
+        pass
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _pg_schema(schema: str) -> str:
+    return (schema.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+                  .replace(" REAL", " DOUBLE PRECISION"))
+
+
+def backend(conn) -> str:
+    return getattr(conn, "backend", "sqlite")
+
+
+def database_url() -> str | None:
+    url = os.getenv("DATABASE_URL", "")
+    return url if url.startswith(("postgres://", "postgresql://")) else None
+
+
+def connect(path: str | Path | None = None):
+    """Open the configured database: DATABASE_URL (Postgres) if set, else the SQLite file.
+    An explicit `path` wins; it may itself be a postgresql:// URL."""
+    target = str(path) if path is not None else (database_url() or str(DEFAULT_DB))
+    if target.startswith(("postgres://", "postgresql://")):
+        conn = PgConnection(target)
+        conn.executescript(_pg_schema(SCHEMA))
+        conn.execute("ALTER TABLE labels ADD COLUMN IF NOT EXISTS split TEXT DEFAULT 'dev'")
+        return conn
+    path = Path(target)
     if str(path) != ":memory:":
         path.parent.mkdir(parents=True, exist_ok=True)
     # timeout: the daily task and the dashboard may write at the same time; wait instead of failing
@@ -99,6 +186,46 @@ def connect(path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
         conn.execute("ALTER TABLE labels ADD COLUMN split TEXT DEFAULT 'dev'")
         conn.commit()
     return conn
+
+
+# ----------------------------------------------------------- migration
+TABLES = ["jobs", "applications", "events", "labels", "meta", "cover_letters", "eval_runs", "embeddings"]  # FK order
+SERIAL_TABLES = ["events", "cover_letters", "eval_runs"]
+
+
+def copy_database(src, dst) -> dict[str, int]:
+    """Copy every row from one database to another (e.g. the SQLite file into Postgres).
+    Idempotent: rows that already exist are skipped, so a re-run only adds what is new."""
+    counts = {}
+    for table in TABLES:
+        rows = src.execute(f"SELECT * FROM {table}").fetchall()
+        if not rows:
+            counts[table] = 0
+            continue
+        cols = rows[0].keys()
+        sql = (f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+               f"ON CONFLICT DO NOTHING")
+        for r in rows:
+            dst.execute(sql, tuple(r[c] for c in cols))
+        counts[table] = len(rows)
+    if backend(dst) == "postgres":  # explicit ids were inserted: move each sequence past them
+        for table in SERIAL_TABLES:
+            dst.execute(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                        f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)")
+    dst.commit()
+    return counts
+
+
+# ---------------------------------------------------------------- meta
+def get_meta(conn, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def put_meta(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                 (key, value))
+    conn.commit()
 
 
 # ---------------------------------------------------------------- jobs
@@ -156,7 +283,7 @@ def list_jobs(conn: sqlite3.Connection, min_score: float = 0, include_hidden: bo
            WHERE COALESCE(j.score, 0) >= ?"""
     if not include_hidden:
         q += " AND j.hidden = 0"
-    return conn.execute(q + " ORDER BY j.score DESC", (min_score,)).fetchall()
+    return conn.execute(q + " ORDER BY j.score DESC NULLS LAST", (min_score,)).fetchall()
 
 
 def get_job(conn: sqlite3.Connection, job_id: str) -> sqlite3.Row | None:
@@ -251,21 +378,21 @@ def labels_for(conn: sqlite3.Connection, profile: str) -> dict[str, int]:
 
 
 def labeled_jobs(conn: sqlite3.Connection, profile: str, split: str | None = None) -> list[sqlite3.Row]:
-    return conn.execute("""SELECT j.*, l.label, l.split FROM labels l JOIN jobs j ON j.id = l.job_id
-                           WHERE l.profile = ? AND (? IS NULL OR l.split = ?) ORDER BY j.id""",
-                        (profile, split, split)).fetchall()
+    q = "SELECT j.*, l.label, l.split FROM labels l JOIN jobs j ON j.id = l.job_id WHERE l.profile = ?"
+    args: tuple = (profile,)
+    if split:
+        q, args = q + " AND l.split = ?", (profile, split)
+    return conn.execute(q + " ORDER BY j.id", args).fetchall()
 
 
 def label_split(conn: sqlite3.Connection, profile: str) -> str:
     """Split that new labels go into: 'dev' until the dev set is frozen, then 'test'."""
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (f"label_split:{profile}",)).fetchone()
-    return row["value"] if row else "dev"
+    return get_meta(conn, f"label_split:{profile}") or "dev"
 
 
 def freeze_dev_set(conn: sqlite3.Connection, profile: str) -> int:
     """Close the dev set: every label added from now on is held out as test data."""
-    conn.execute("INSERT OR REPLACE INTO meta VALUES (?, 'test')", (f"label_split:{profile}",))
-    conn.commit()
+    put_meta(conn, f"label_split:{profile}", "test")
     return conn.execute("SELECT COUNT(*) FROM labels WHERE profile = ? AND split = 'dev'", (profile,)).fetchone()[0]
 
 

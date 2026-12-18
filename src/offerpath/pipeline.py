@@ -99,8 +99,10 @@ def rescore_all(conn: sqlite3.Connection) -> int:
 def needs_rescore(conn: sqlite3.Connection) -> bool:
     """True when stored scores were computed under a different profile."""
     pid = load_preferences()["profile"]["id"]
-    row = conn.execute("SELECT 1 FROM jobs WHERE breakdown IS NOT NULL AND "
-                       "COALESCE(json_extract(breakdown, '$.profile'), '') != ? LIMIT 1", (pid,)).fetchone()
+    field = ("breakdown::json->>'profile'" if db.backend(conn) == "postgres"
+             else "json_extract(breakdown, '$.profile')")
+    row = conn.execute(f"SELECT 1 FROM jobs WHERE breakdown IS NOT NULL AND "
+                       f"COALESCE({field}, '') != ? LIMIT 1", (pid,)).fetchone()
     return row is not None
 
 

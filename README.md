@@ -69,7 +69,7 @@ Silicon Valley companies I'm aiming for. Everything that is specific to a role l
                          Scoring engine (YAML rules)      score + reason per component
                                      │
                                      ▼
-            SQLite: jobs · applications · events · labels · eval runs
+     SQLite or Postgres: jobs · applications · events · labels · eval runs
                                      │
                      pipeline.py (service layer)
                 ┌────────────────────┼──────────────────────┐
@@ -84,7 +84,7 @@ src/offerpath/
   cv_profile.py     CV → text → CVProfile (Gemini schema / heuristic) → profile YAML
   evaluate.py       labeling queue, rankers, NDCG / precision / AUC, bootstrap CI, ablation
   scoring.py        explainable scoring engine
-  db.py             SQLite schema and queries
+  db.py             schema and queries; SQLite by default, Postgres via DATABASE_URL
   cover_letter.py   evidence retrieval, letter drafting, faithfulness checker, mutation eval
   ltr.py            learning to rank: pairwise logistic, monotone weights, CV for L2
   notify.py         Telegram digest with a send-then-advance watermark
@@ -317,6 +317,30 @@ uv run uvicorn offerpath.api:app --reload    # REST API  → http://localhost:80
 uv run pytest
 ```
 
+### Docker + Postgres
+
+```bash
+cp .env.example .env              # keys and Telegram settings, read at runtime only
+docker compose up -d --build      # db, dashboard (:8501), api (:8000/docs), scheduler
+uv run offerpath db migrate --to postgresql://offerpath:offerpath@localhost:5432/offerpath
+```
+
+Four services share one image:
+- `db`: Postgres 17 with a named volume.
+- `dashboard`: Streamlit.
+- `api`: FastAPI.
+- `scheduler`: fetches and sends the Telegram digest every day at `DAILY_AT` (07:30
+  Asia/Jakarta by default).
+
+Ports are bound to `127.0.0.1` only. Personal files (CV text, CV-based profiles) stay in
+the mounted `./data` folder and never go into the image. The migrate command copies an
+existing SQLite database into Postgres. It is idempotent, so running it twice adds nothing.
+
+The storage layer keeps one code path for both databases: callers write portable SQL with
+`?` placeholders, and a small adapter maps it onto psycopg. CI runs the full test suite
+twice, once on SQLite and once on a Postgres service container, then builds the image and
+smoke-tests it against Postgres.
+
 CLI:
 
 ```bash
@@ -391,4 +415,4 @@ logs the error instead of failing the run.
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
 - [ ] Fuzzy dedupe for near-identical titles at the same company
 - [x] Telegram digest for new grade-A openings + scheduled daily fetch
-- [ ] Deploy: Docker, Postgres
+- [x] Docker Compose deployment on Postgres, with CI on both databases

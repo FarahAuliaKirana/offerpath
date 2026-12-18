@@ -14,6 +14,31 @@ from .scoring import FLAG_LABEL, grade
 SOURCES = ["jobspy", "kalibrr", "glints", "dealls", "careers"]
 
 
+def _scheduler(at: str, min_score: float) -> None:
+    """Sleep until `at` (local time), run fetch + digest, repeat. A failed run is logged and
+    the loop carries on to the next day; a container restart just resumes waiting."""
+    import time
+    from datetime import datetime, timedelta
+
+    hh, mm = map(int, at.split(":"))
+    while True:
+        now = datetime.now()
+        nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if nxt <= now:
+            nxt += timedelta(days=1)
+        print(f"next run {nxt:%Y-%m-%d %H:%M}", flush=True)
+        time.sleep((nxt - now).total_seconds())
+        try:
+            conn = db.connect()
+            stats = pipeline.run_fetch(conn)
+            res = notify.run(conn, min_score)
+            print(f"{datetime.now():%Y-%m-%d %H:%M} fetched {stats.get('fetched', 0)}, new {stats.get('new', 0)}, "
+                  f"errors {len(stats['errors'])}; openings {res['openings']}, sent {res['sent']}", flush=True)
+            conn.close()
+        except Exception as err:  # keep the scheduler alive
+            print(f"run failed: {type(err).__name__}: {err}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="offerpath", description="Find, rank and track AI/ML internship applications.")
@@ -34,6 +59,15 @@ def main(argv: list[str] | None = None) -> None:
     lt.add_argument("--no-llm", action="store_true")
     le = sub.add_parser("letter-eval", help="mutation-test the cover-letter guardrail")
     le.add_argument("-n", type=int, default=40)
+    dbp = sub.add_parser("db", help="database utilities")
+    dbs = dbp.add_subparsers(dest="dbcmd", required=True)
+    mig = dbs.add_parser("migrate", help="copy every row from one database into another (SQLite → Postgres)")
+    mig.add_argument("--from", dest="src", default=str(config.DEFAULT_DB), help="source (SQLite path or URL)")
+    mig.add_argument("--to", dest="dst", help="target, default $DATABASE_URL")
+    dbs.add_parser("info", help="which database is in use and how many rows it holds")
+    sch = sub.add_parser("scheduler", help="run `daily` every day at a fixed local time (for Docker)")
+    sch.add_argument("--at", default="07:30", help="HH:MM in the container's TZ")
+    sch.add_argument("--min-score", type=float, default=75)
     dl = sub.add_parser("daily", help="fetch everything, then send the Telegram digest (for Task Scheduler / cron)")
     dl.add_argument("--min-score", type=float, default=75, help="announce openings at or above this score")
     dl.add_argument("--dry-run", action="store_true", help="print the digest instead of sending it")
@@ -124,6 +158,19 @@ def main(argv: list[str] | None = None) -> None:
         for k, v in res["recall"].items():
             ex = res["examples"].get(k)
             print(f"  {k:20} caught {v:.0%}" + (f"   e.g. {ex['detail']}" if ex else ""))
+    elif args.cmd == "db":
+        if args.dbcmd == "info":
+            print(f"backend: {db.backend(conn)}")
+            for table in db.TABLES:
+                print(f"  {table:14} {conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]}")
+            return
+        dst_url = args.dst or db.database_url()
+        if not dst_url:
+            sys.exit("Give --to postgresql://... or set DATABASE_URL")
+        counts = db.copy_database(db.connect(args.src), db.connect(dst_url))
+        print(json.dumps(counts, indent=2))
+    elif args.cmd == "scheduler":
+        _scheduler(args.at, args.min_score)
     elif args.cmd in ("daily", "notify"):
         if args.cmd == "notify" and args.ncmd == "chat-id":
             for cid, name in notify.chat_ids() or [("(none)", "send your bot a message first")]:
