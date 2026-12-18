@@ -14,7 +14,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from offerpath import config, cover_letter, cv_profile, db, evaluate, ltr, notify, pipeline
+from offerpath import config, cover_letter, cv_profile, db, evaluate, ltr, matching, notify, pipeline
 from offerpath.config import load_preferences
 from offerpath.models import ACTIVE_STATUSES, CLOSED_STATUSES, RESPONDED_STATUSES, STATUS_LABEL, STATUSES
 from offerpath.scoring import FLAG_LABEL, grade
@@ -374,6 +374,7 @@ def page_radar() -> None:
             if j["url"]:
                 st.link_button("Buka lowongan", j["url"], use_container_width=True, icon=":material/open_in_new:")
             label_control(sel)
+            cv_fit_panel(sel)
             letter_panel(sel)
             with st.expander("Deskripsi lengkap"):
                 st.markdown(j["description"] or "_Tidak ada deskripsi._")
@@ -555,6 +556,26 @@ def _save_label(job_id: str, origin: str, value=None, key: str | None = None) ->
 ISSUE_LABEL = {"unsupported_skill": "Skill tidak ada di CV", "unsupported_number": "Angka tidak ada di CV/lowongan",
                "wrong_company": "Menyebut perusahaan lain", "missing_company": "Nama perusahaan tidak disebut",
                "bad_citation": "Rujukan bukti tidak valid"}
+
+
+def cv_fit_panel(job_id: str) -> None:
+    """Which of my projects is closest to this job, by meaning rather than keywords."""
+    cv = cover_letter.load_cv()
+    if not cv or not matching.available():
+        return
+    with st.expander("Proyek CV paling relevan", icon=":material/join_inner:"):
+        key = f"fit_{job_id}"
+        if key not in st.session_state:
+            st.caption("Dicocokkan secara makna (embedding lokal, CV tidak dikirim ke mana pun). Dipakai untuk "
+                       "menjelaskan kecocokan, bukan untuk skor: di evaluasi, kemiripan CV tidak memperbaiki ranking.")
+            if st.button("Cari proyek yang paling cocok", key=f"btn_{key}", icon=":material/search:"):
+                with st.spinner("Memuat model & mencocokkan…"):
+                    st.session_state[key] = matching.top_evidence(conn, db.get_job(conn, job_id), cv)
+                st.rerun()
+            return
+        for ev_ in st.session_state[key]:
+            st.html(f'<div class="note"><b>{e(ev_["source"])}</b> · kemiripan {ev_["similarity"]:.2f}<br>'
+                    f'{e(ev_["text"])}</div>')
 
 
 def letter_panel(job_id: str) -> None:

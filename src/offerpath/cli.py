@@ -128,6 +128,7 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--no-embeddings", action="store_true")
     ev.add_argument("--json", action="store_true")
     ev.add_argument("--split", choices=["dev", "test", "all"], default="all")
+    ev.add_argument("--cv-semantic", action="store_true", help="also rank by CV similarity (local embedding model)")
     sub.add_parser("reminders", help="follow-ups due today")
     sub.add_parser("rescore", help="re-score everything after editing the config or switching profile")
 
@@ -260,7 +261,7 @@ def main(argv: list[str] | None = None) -> None:
         print("next: `offerpath eval --split test` compares it with the rules on held-out labels")
     elif args.cmd == "eval":
         res = evaluate.evaluate(conn, k=args.k, embeddings=False if args.no_embeddings else None,
-                                split=None if args.split == "all" else args.split)
+                                split=None if args.split == "all" else args.split, cv_semantic=args.cv_semantic)
         print(json.dumps(res, indent=2) if args.json else evaluate.to_markdown(res))
         for note in res["notes"]:
             print(f"note: {note}", file=sys.stderr)

@@ -290,11 +290,12 @@ def _recency(rows) -> list[float]:
 # ------------------------------------------------------------- evaluation
 ABLATIONS = ["role_fit", "internship", "location", "paid", "company", "skill_match", "goal_bonus"]
 RANKER_LABEL = {"rules": "Rules (Offerpath)", "rules_v1": "Rules v1 (sebelum gate)", "role_only": "Role match saja", "tfidf": "TF-IDF",
-                "embedding": "Embedding (Gemini)", "ltr": "Bobot hasil belajar (LTR)", "recency": "Terbaru dulu", "random": "Acak"}
+                "embedding": "Embedding (Gemini)", "ltr": "Bobot hasil belajar (LTR)",
+                "cv_semantic": "Kemiripan CV (embedding lokal)", "recency": "Terbaru dulu", "random": "Acak"}
 
 
 def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, embeddings: bool | None = None,
-             save: bool = True, split: str | None = None) -> dict:
+             save: bool = True, split: str | None = None, cv_semantic: bool = False) -> dict:
     """`split`: 'dev', 'test' or None for every label. Report test numbers; tune on dev."""
     prefs = load_preferences(profile)
     pid = prefs["profile"]["id"]
@@ -324,6 +325,13 @@ def evaluate(conn: sqlite3.Connection, profile: str | None = None, k: int = 10, 
         if split != "test":
             result["notes"].append("LTR dilatih pada label dev: angkanya di dev/all bukan out-of-sample. "
                                    "Bandingkan di test set.")
+    if cv_semantic:  # local model; opt-in because the first run downloads ~220 MB
+        from . import cover_letter, matching
+        cv = cover_letter.load_cv()
+        if cv:
+            rankers["cv_semantic"] = lambda: [m["score"] for m in matching.match(conn, rows, cv)]
+        else:
+            result["notes"].append("cv_semantic dilewati: belum ada CV tersimpan.")
     if embeddings is None:
         embeddings = bool(os.getenv("GEMINI_API_KEY"))
     if embeddings:
