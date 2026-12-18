@@ -235,9 +235,20 @@ def test_row_reads_like_sqlite_row():
 
 
 def test_placeholders_are_translated_outside_string_literals():
-    from offerpath.db import _QMARK
+    from offerpath.db import _pg_sql
     sql = "SELECT * FROM t WHERE a = ? AND b = 'what?' AND c = ?"
-    assert _QMARK.sub("%s", sql) == "SELECT * FROM t WHERE a = %s AND b = 'what?' AND c = %s"
+    assert _pg_sql(sql) == "SELECT * FROM t WHERE a = %s AND b = 'what?' AND c = %s"
+    assert _pg_sql("SELECT 1 WHERE t LIKE '%intern%' AND x = ?") == "SELECT 1 WHERE t LIKE '%%intern%%' AND x = %s"
+
+
+def test_literal_percent_runs_on_every_backend():
+    """A LIKE '%...%' literal used to crash on Postgres (psycopg read it as a placeholder)."""
+    from offerpath import db
+    conn = db.connect(":memory:")
+    db.upsert_job(conn, Job(title="ML Intern", company="Tokopedia", location="Jakarta"))
+    n = conn.execute("SELECT COUNT(*) FROM jobs WHERE title LIKE '%Intern%' AND company = ?",
+                     ("Tokopedia",)).fetchone()[0]
+    assert n == 1
 
 
 def test_copy_database_is_idempotent(tmp_path):

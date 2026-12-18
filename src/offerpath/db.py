@@ -124,6 +124,12 @@ class Row:
 _QMARK = re.compile(r"\?(?=(?:[^']*'[^']*')*[^']*$)")  # a ? outside single-quoted literals
 
 
+def _pg_sql(sql: str) -> str:
+    """sqlite-style SQL -> psycopg: a literal % must be doubled (psycopg reads every % as a
+    placeholder marker, even inside quotes), then each ? outside quotes becomes %s."""
+    return _QMARK.sub("%s", sql.replace("%", "%%"))
+
+
 class PgConnection:
     """Just enough of sqlite3.Connection on top of psycopg: execute/commit/executescript."""
     backend = "postgres"
@@ -139,7 +145,7 @@ class PgConnection:
         self._conn = psycopg.connect(url, autocommit=True, row_factory=row_factory)
 
     def execute(self, sql: str, params=()):
-        return self._conn.execute(_QMARK.sub("%s", sql), tuple(params))
+        return self._conn.execute(_pg_sql(sql), tuple(params))
 
     def executescript(self, script: str) -> None:
         self._conn.execute(script)
@@ -230,8 +236,17 @@ def put_meta(conn, key: str, value: str) -> None:
 
 # ---------------------------------------------------------------- jobs
 def upsert_job(conn: sqlite3.Connection, job: Job, score: dict | None = None) -> bool:
-    """Insert or merge a job. Returns True when the job is new."""
-    row = conn.execute("SELECT sources, description, url FROM jobs WHERE id = ?", (job.fingerprint,)).fetchone()
+    """Insert or merge a job. Returns True when the job is new.
+
+    A record that is the same opening under a slightly different title or city spelling
+    (see dedupe.py) is merged into the existing one instead of becoming a new job."""
+    from .dedupe import find_duplicate
+
+    job_id = job.fingerprint
+    row = conn.execute("SELECT sources, description, url FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is None and (dup := find_duplicate(conn, job)):
+        job_id = dup
+        row = conn.execute("SELECT sources, description, url FROM jobs WHERE id = ?", (job_id,)).fetchone()
     now = _now()
     if row is None:
         conn.execute(
@@ -251,9 +266,9 @@ def upsert_job(conn: sqlite3.Connection, job: Job, score: dict | None = None) ->
     url = row["url"] or job.url
     conn.execute(
         "UPDATE jobs SET sources=?, description=?, url=?, last_seen=? WHERE id=?",
-        (",".join(sorted(sources)), desc, url, now, job.fingerprint),
+        (",".join(sorted(sources)), desc, url, now, job_id),
     )
-    if score:
+    if score and job_id == job.fingerprint:
         set_score(conn, job.fingerprint, score, commit=False)
     conn.commit()
     return False
