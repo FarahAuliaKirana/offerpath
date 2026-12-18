@@ -33,7 +33,7 @@ def test_unpaid_and_senior_are_penalised():
 
 
 def test_short_company_names_need_word_boundary():
-    # "ey" tidak boleh cocok dengan "Money Startup"; "lg" tidak dengan "Algo"
+    # "ey" must not match "Money Startup", nor "lg" match "Algo"
     assert score_job(make(company="Money Startup"))["tier"] == "unknown"
     assert score_job(make(company="AlgoLab"))["tier"] == "unknown"
     assert score_job(make(company="EY Indonesia"))["tier"] == "tier1"
