@@ -1,65 +1,180 @@
 # Offerpath
 
-**Explainable job intelligence for internship hunting.** Offerpath pulls openings from
-seven job platforms and a watchlist of company career pages, builds a personal search
-profile from your CV with an LLM, ranks every opening with a transparent scoring model,
-and tracks each application through the hiring funnel.
+[![CI](https://github.com/FarahAuliaKirana/offerpath/actions/workflows/ci.yml/badge.svg)](https://github.com/FarahAuliaKirana/offerpath/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Postgres | SQLite](https://img.shields.io/badge/db-Postgres%20%7C%20SQLite-336791)
+![Docker Compose](https://img.shields.io/badge/deploy-Docker%20Compose-2496ED)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-I built it to run my own search for AI Engineer and Data Scientist internships around
-Jakarta, Bekasi, Cikarang–Karawang and Bandung, and to keep an eye on the
-Silicon Valley companies I'm aiming for. Everything that is specific to a role lives in a
-**profile**, so it works just as well for data analysts, software engineers or designers.
+**Explainable job intelligence for internship hunting.** Offerpath collects openings from
+eight channels, ranks them with a transparent scoring model, and tracks every
+application through the hiring funnel. Each ranking decision is measured against
+blind-labelled ground truth.
 
-<!-- Add a screenshot: docs/screenshot.png -->
+I built it to run my own search for AI and backend internships around Jakarta, Bekasi,
+Cikarang and Bandung. Everything role-specific lives in a **profile**, so it works just as
+well for data analysts, software engineers or designers.
+
+![Offerpath dashboard: ranked openings with a per-component score breakdown](docs/dashboard.jpg)
+
+## Results at a glance
+
+Every number below comes from a held-out test set of 110 blind labels, or from mutation
+testing. Labels were collected after the rules were frozen.
+[Full write-up →](docs/evaluation.md)
+
+| Question | Result |
+|---|---|
+| Does the ranker put the right jobs on top? | **NDCG@10 0.985**, AUC 1.00 on the test set. TF-IDF scores 0.38 and newest-first 0.00. |
+| What fixed the first version? | Treating location as a **multiplicative gate** instead of a weighted feature. Dev NDCG went from 0.26 to 0.85. ([Finding 1](docs/evaluation.md#finding-1-location-is-a-gate-not-a-feature)) |
+| Can the weights be learned instead of hand-tuned? | Monotone pairwise LTR reaches **0.982** vs 0.916 for the current hand-tuned rules (CV profile, pay level included), a gain of +0.076 (95% CI −0.067 to +0.248). Promising, not yet significant. ([Finding 2](docs/evaluation.md#finding-2-learned-weights-beat-hand-tuned-ones-but-only-for-what-the-labels-measure)) |
+| Do CV embeddings help? | **No.** Test NDCG went from 0.916 to 0.914, because relevance here hinges on location and seniority. Embeddings are kept for explanation only. ([Finding 3](docs/evaluation.md#finding-3-semantic-cv-matching-doesnt-improve-the-ranking-a-negative-result)) |
+| Can generated cover letters invent facts? | The guardrail catches **97–100%** of injected fabrications with **0%** false alarms. ([Cover letters](docs/cover-letters.md)) |
 
 ## What it does
 
-- **Profiles.** A profile is the set of role keywords, search queries, skills and a
-  career-goal bonus. Four presets ship with it (AI/ML, Data Analyst, Software Engineer,
-  UI/UX). Switching profiles re-scores every stored job.
-- **CV → profile.** Upload a CV (PDF, DOCX or TXT) and Gemini returns a structured
-  `CVProfile` with target roles and title keywords, demonstrated skills, search queries
-  and career-goal signals. You can edit it before saving. The LLM only ever returns plain
-  keywords; Offerpath escapes and joins them into patterns, so a bad answer can't break
-  scoring. Personal data is excluded and generated profiles stay in the gitignored
-  `data/profiles/`. Without an API key, a deterministic fallback matches a skills
-  vocabulary and picks the nearest preset.
-- **Multi-source ingestion.** Eight channels in total:
-  - LinkedIn, Indeed and Google Jobs through [JobSpy](https://github.com/speedyapply/JobSpy).
+- **Collects jobs from 8 channels:**
+  - LinkedIn, Indeed and Google Jobs (via [JobSpy](https://github.com/speedyapply/JobSpy)).
   - Kalibrr, Glints and Dealls, the main Indonesian job platforms.
-  - Company career pages through the official Greenhouse, Lever, Ashby and
-    SmartRecruiters APIs. Global AI labs (OpenAI, Anthropic, Cohere, Databricks) sit next
-    to Indonesian employers (GoTo, Grab, Xendit, Flip, Alodokter, Stockbit), filtered by
-    country and title before any detail page is fetched.
-  - Copy-pasted posts from Instagram, X, Telegram and WhatsApp groups.
-- **LLM extraction.** Gemini, with a Pydantic response schema, turns a messy job caption
-  into title, company, location, pay, deadline and requirements. A regex parser takes
-  over when there is no API key or the quota is exhausted.
-- **Explainable ranking.** Every score is the sum of seven weighted components, and each
-  component carries a human-readable reason. Weights, keywords and company tiers all
-  live in one YAML file.
-- **Cross-source dedupe.** The same opening seen on LinkedIn and Indeed becomes one record
-  that keeps both sources and the longest description.
-- **Application tracker.** Stages run from saved to offer, backed by an append-only event
-  log. The tracker suggests the next step automatically and flags applications with no
-  news after 14 days.
-- **Funnel analytics.** Response rate, stage conversion, applications per week, and
-  coverage per source.
-- **Grounded cover letters with a guardrail.** See
-  [Cover letters](#cover-letters-that-cant-make-things-up) below.
-- **Daily digest on Telegram.** `offerpath daily` fetches every source, then sends new
-  grade-A openings that are reachable from home, plus follow-ups that are due. A watermark
-  only moves after Telegram accepts the message, so a failed send is retried the next day.
-  `scripts/schedule-windows.ps1` registers it in Task Scheduler.
-- **Two interfaces, one service layer.** A REST API (FastAPI, OpenAPI docs at `/docs`) and
-  a Streamlit dashboard. Both are thin layers over the same Python functions.
+  - Company career pages through the official Greenhouse, Lever, Ashby and SmartRecruiters APIs.
+  - Instagram, X, Telegram and WhatsApp posts, pasted in and parsed by Gemini.
+  - The same opening seen on two sites becomes one record.
+- **Ranks them explainably.** Each score is a sum of seven weighted components with a
+  one-line reason each, gated by location. Weights, keywords and company tiers all live
+  in one YAML file.
+- **Builds a search profile from a CV.** Gemini returns a structured profile (target roles,
+  skills, search queries). There is a deterministic fallback without an API key, and
+  personal data never leaves the gitignored `data/` folder.
+- **Tracks applications** from "saved" to "offer" on an append-only event log. It suggests
+  next steps, flags applications silent for 14 days, and shows funnel analytics.
+- **Drafts grounded cover letters.** Every claim must come from the CV, and an audit
+  rejects invented skills, numbers or company names.
+- **Sends a daily Telegram digest** of new grade-A openings that are reachable from home.
+- **Runs anywhere.** It runs as a Streamlit dashboard, a FastAPI service or a CLI, on
+  SQLite or Postgres. Docker Compose adds a daily scheduler, and CI tests both databases.
+
+## How ranking works
+
+```
+total = role_fit
+      + (internship + location + paid + company) × relevance
+      + skill_match + goal_bonus
+
+relevance = 0.5 + 0.5 × role_fit_fraction
+
+final = total × location_gate × penalties
+```
+
+| Location gate | Multiplier |
+|---|---|
+| Target area or remote from Indonesia | ×1.0 |
+| Not stated | ×0.85 |
+| Elsewhere in Indonesia | ×0.5 |
+| Remote, based abroad | ×0.45 |
+| Abroad, on-site | ×0.3 |
+
+| Component | Max | Signal |
+|---|---|---|
+| Role fit | 30 | AI / ML / data keywords in the title (full points) or the description (half points). Sales, ops and other non-tech titles score 0 even if they say "AI". |
+| Location | 20 | Bekasi/Cikarang > Jakarta > Remote > Karawang > Greater Jakarta > Bandung |
+| Pay | 20 | The stated amount is parsed into rupiah per month (ranges, "5–7 juta", "Rp 2.500.000", per-day and per-year pay) and mapped onto Jakarta internship bands: ~1 jt → 0.5, 3 jt → 0.75, 5 jt → 0.9, 8 jt+ → full. Paid with no amount = 0.7. Not stated = 0.4, because most listings never say. "Unpaid" = 0. |
+| Company | 15 | Tier 1 (big tech, global AI labs, unicorns, banks) or tier 2 (promising AI startups). Names match on word boundaries, so "EY" never matches "Money". |
+| Internship | 10 | intern / magang / MBKM / graduate program |
+| Skill match | 10 | Overlap with my own skill list (4 or more matches = full) |
+| Career goal | +10 | Defined per profile. For AI/ML it's the "Silicon Valley runway": LLM/GenAI stack, production/MLOps, global team, research, English-speaking work. |
+
+The **relevance multiplier** is the key design choice: a non-AI internship at a big
+company next door must never outrank an ML internship slightly further away. The
+**location gate** is the second one: a perfect role abroad is still a job the user can't
+take. Penalties multiply senior titles by 0.4 and non-internships by 0.9.
+
+## Evaluation
+
+A ranking you can't measure is just an opinion. `evaluate.py` scores every ranker
+against my own relevance labels:
+
+- **Labels.** Graded relevance (0/1/2) per profile, given in a blind queue that hides the
+  score. The queue is stratified across score quintiles, so it isn't only the top of the
+  current ranking.
+- **Dev/test split.** The first 150 labels formed the dev set and were then frozen. Only
+  results on the 110 later labels count.
+- **Baselines.** Role-match only, TF-IDF, Gemini embeddings, local CV embeddings,
+  newest-first and random.
+- **Metrics.** NDCG@10 with a bootstrap 95% CI, precision@10 and ROC AUC. Two rankers
+  are compared with a paired bootstrap.
+- **Ablation.** Each component is switched off in turn. Every run is stored, so a config
+  change that hurts ranking quality shows up as a regression.
+
+Held-out test set (110 jobs, 11 relevant), scored with the rules as committed in `a469121`:
+
+| Ranker | NDCG@10 (95% CI) | Precision@10 | ROC AUC |
+|---|---|---|---|
+| **Rules v2 (location-gated)** | **0.985** (0.85–1.00) | **1.00** | **1.00** |
+| Role match only | 0.903 (0.67–0.99) | 0.90 | 0.98 |
+| Rules v1 (additive) | 0.584 (0.17–0.84) | 0.50 | 0.92 |
+| TF-IDF | 0.384 (0.13–0.69) | 0.60 | 0.95 |
+| Random | 0.090 | 0.11 | 0.50 |
+| Newest first | 0.000 | 0.00 | 0.44 |
+
+Three findings came out of the labels:
+
+1. **Location is a gate, not a feature.** In v1, role, company and career-goal points
+   out-added a poor location score, and 9 of the top 12 jobs were abroad. Making location a
+   multiplier fixed it. Before the fix, ablation made the other components look harmful,
+   because they were lifting jobs the user can't take.
+2. **Learned weights help, but only for what the labels measure.** The first
+   unconstrained fit learned *negative* weights for pay and company tier, an artefact of
+   a small sample. Monotone sign constraints fixed that and also cross-validated better.
+   The learned model gives zero weight to pay and company because relevance labels carry
+   no evidence about them. So the hand-tuned rules stay live, and the learned model is
+   evaluated beside them.
+3. **Semantic CV matching is a negative result.** A local multilingual embedding model
+   ranks Databricks, Palantir and OpenAI roles abroad as the most CV-similar jobs. All of
+   them were labelled 0. Relevant and irrelevant jobs average 0.377 vs 0.364 cosine
+   similarity.
+
+**Limitations:**
+- These are one person's labels with 11 test positives, so the intervals are wide.
+- Many negatives are easy, foreign roles. The hard problem is ordering *local* AI jobs.
+- Details, tables and reproduction commands are in [docs/evaluation.md](docs/evaluation.md).
+
+```bash
+uv run offerpath label export labels.csv -n 150   # fill the label column in Excel
+uv run offerpath label import labels.csv
+uv run offerpath label freeze                      # close the dev set; new labels = test set
+uv run offerpath eval --split test                 # markdown table, ready for this README
+```
+
+## Cover letters that can't make things up
+
+The CV is split into citable evidence items. The items closest to the job post are
+retrieved, and the draft must cite one after every claim. Every draft is then audited,
+whether Gemini or the template wrote it:
+- every technology must be in the CV;
+- every number must be in the CV or the job post;
+- no other company may be named;
+- the target company must be named.
+
+Mutation testing injects one failure of each kind into letters for 60 jobs:
+
+| Injected failure | Caught |
+|---|---|
+| Skill not in the CV | 100% |
+| Changed or invented number | 97% |
+| Another company's name | 100% |
+| Target company missing | 100% |
+| **False alarms on the clean letters** | **0%** |
+
+The check is lexical. It catches fabricated facts, not exaggerated framing, so a human
+still reads each letter before it is sent. [Design and failure analysis →](docs/cover-letters.md)
 
 ## Architecture
 
 ```
  LinkedIn · Indeed · Google ──┐
  Kalibrr · Glints · Dealls ───┤   sources/*        one module per platform,
- Greenhouse · Lever · Ashby ──┤   (curl_cffi)      a failing source is skipped
+ Greenhouse · Lever · Ashby ──┤
+ SmartRecruiters ────────────┤   (curl_cffi)      a failing source is skipped
  Social posts ─▶ Gemini ──────┘
                                      │
                                      ▼
@@ -86,6 +201,7 @@ src/offerpath/
   scoring.py        explainable scoring engine
   db.py             schema and queries; SQLite by default, Postgres via DATABASE_URL
   cover_letter.py   evidence retrieval, letter drafting, faithfulness checker, mutation eval
+  matching.py       local CV ↔ job embeddings (fastembed), cached per job
   ltr.py            learning to rank: pairwise logistic, monotone weights, CV for L2
   notify.py         Telegram digest with a send-then-advance watermark
   pipeline.py       service layer: fetch → score → store, reminders, next-step rules
@@ -104,210 +220,7 @@ data/profiles/*.yaml      profiles generated from CVs (gitignored)
 tests/
 ```
 
-## Scoring model
-
-```
-total = role_fit
-      + (internship + location + paid + company) × relevance
-      + skill_match + goal_bonus
-
-relevance = 0.5 + 0.5 × role_fit_fraction
-```
-
-| Component | Max | Signal |
-|---|---|---|
-| Role fit | 30 | AI / ML / data keywords in the title (full points) or the description (half points). Sales, ops and other non-tech titles score 0 even if they say "AI". |
-| Location | 20 | Bekasi/Cikarang > Jakarta > Remote > Karawang > Greater Jakarta > Bandung |
-| Pay | 20 | The stated amount is parsed into rupiah per month (ranges, "5–7 juta", "Rp 2.500.000", per-day and per-year pay) and mapped onto Jakarta internship bands: ~1 jt → 0.5, 3 jt → 0.75, 5 jt → 0.9, 8 jt+ → full. Paid with no amount = 0.7. Not stated = 0.4, because most listings never say. "Unpaid" = 0. |
-| Company | 15 | Tier 1 (big tech, global AI labs, unicorns, banks) or tier 2 (promising AI startups). Names match on word boundaries, so "EY" never matches "Money". |
-| Internship | 10 | intern / magang / MBKM / graduate program |
-| Skill match | 10 | Overlap with my own skill list (4 or more matches = full) |
-| Career goal | +10 | Defined per profile. For AI/ML it's the "Silicon Valley runway": LLM/GenAI stack, production/MLOps, global team, research, English-speaking work. |
-
-The **relevance multiplier** is the key design choice: a non-AI internship at a big
-company next door must never outrank an ML internship slightly further away. Senior
-titles are multiplied by 0.4.
-
-## Evaluation
-
-A ranking you can't measure is just an opinion, so Offerpath ships an offline evaluation
-harness (`evaluate.py`) that scores every ranker against my own relevance labels.
-
-- **Graded labels per profile.** 2 = very relevant, 1 = okay, 0 = not relevant. Labels can
-  be added in the dashboard, through the API or the CLI, or in bulk from a CSV filled in Excel.
-- **Unbiased sample.** The labeling queue draws jobs in turn from each score quintile, in a
-  stable pseudo-random order. Labeling only the top of the current ranking would make every
-  ranker look good.
-- **Blind labeling.** The queue hides the score so the system can't anchor my judgment.
-- **Baselines.** The rules model is compared against role-match only, TF-IDF similarity,
-  Gemini embeddings (cached in SQLite), newest-first and random order.
-- **Metrics.** NDCG@10 with graded gains and a bootstrap 95% confidence interval,
-  precision@10 and ROC AUC.
-- **Ablation.** Each scoring component is switched off in turn to measure how much it
-  contributes. The total factorises as (sum of components) × (multipliers), so ablations
-  are re-totalled from one scoring pass instead of re-scoring. That made a run 6× faster.
-- **Run history.** Every run is stored, so a config change that hurts ranking quality
-  shows up as a regression.
-
-```bash
-uv run offerpath label export labels.csv -n 150   # fill the label column in Excel
-uv run offerpath label import labels.csv
-uv run offerpath label freeze                      # close the dev set; new labels = test set
-uv run offerpath eval --split test                 # markdown table, ready for this README
-```
-
-### Finding 1: location is a gate, not a feature
-
-The first evaluation used 150 blind-labeled jobs, which became the **dev set**. It showed
-that the additive model could not express a hard constraint:
-
-- **Where the relevant jobs were:** all 8 relevant jobs were in the target area, and none
-  of the 113 abroad or out-of-area jobs were relevant.
-- **What the ranker did anyway:** 9 of its top 12 were foreign roles at AI labs.
-  Role, company and career-goal points out-added a low location score.
-- **What ablation showed:** removing role fit, company or the career-goal bonus
-  *improved* NDCG. They looked harmful only because they were lifting jobs the user
-  can't take.
-
-The fix (v2) makes location a multiplier on the whole score:
-
-| Location | Multiplier |
-|---|---|
-| Abroad, on-site | ×0.3 |
-| Remote, based abroad | ×0.45 |
-| Elsewhere in Indonesia | ×0.5 |
-| Not stated | ×0.85 |
-
-"Abroad" now means *any place that isn't recognisably Indonesian*, because a list of
-foreign cities is never complete: "São Paulo (remote)" slipped through the first version.
-v1 is frozen in `config/baselines/v1.yaml`, so every run compares against it.
-
-| Dev set (150, used for the fix, so optimistic) | NDCG@10 | AUC (95% CI) |
-|---|---|---|
-| Rules v1 | 0.26 | 0.80 (0.60–0.94) |
-| Rules v2 | 0.85 | 0.96 (0.89–1.00) |
-
-The dev set was then frozen. New labels go to a held-out **test set**, and only test-set
-numbers are reported as results.
-
-**Held-out test set.** 110 new blind labels, collected after the dev set was frozen
-and scored with the rules as committed in `a469121`. No rule was changed after seeing them.
-
-| Ranker | NDCG@10 (95% CI) | Precision@10 | ROC AUC (95% CI) |
-|---|---|---|---|
-| **Rules v2** | **0.985** (0.85–1.00) | **1.00** | **1.00** (0.99–1.00) |
-| Role match only | 0.903 (0.67–0.99) | 0.90 | 0.98 (0.95–1.00) |
-| Rules v1 | 0.584 (0.17–0.84) | 0.50 | 0.92 (0.86–0.97) |
-| TF-IDF | 0.384 (0.13–0.69) | 0.60 | 0.95 (0.91–0.99) |
-| Random | 0.090 | 0.11 | 0.50 |
-| Newest first | 0.000 | 0.00 | 0.44 |
-
-The test set held 11 relevant jobs out of 110 (0: 99, 1: 5, 2: 6). With the location gate,
-role fit became the component that carries the ranking (−0.13 NDCG when removed),
-which is what an AI/ML job ranker should look like.
-
-### Finding 2: learned weights beat hand-tuned ones, but only for what the labels measure
-
-`offerpath ltr train` learns the component weights from the dev labels instead of
-hand-tuning them. The model is deliberately small and explainable:
-
-- **Features.** Each score component as a fraction of its maximum, the log of the gate
-  multiplier, and the penalty flags.
-- **Training.** Pairwise logistic regression (RankNet with a linear scorer) on every pair
-  of dev jobs with different labels.
-- **Regularisation.** The L2 strength is picked by stratified 5-fold cross-validation on
-  the dev labels. The test set is never touched while fitting.
-
-The result is a new weight table, not a black box.
-
-The first unconstrained fit learned **negative** weights for company tier, pay and the
-career-goal bonus. That is a correlation artefact of a small sample: in these labels,
-most top-tier companies and "global team" signals belong to foreign roles labelled 0. A
-ranker that penalises a better-paying, better-known employer contradicts what the user
-asked for. Monotonic sign constraints were added: a component may not lower the score
-and a penalty flag may not raise it. The constrained model also cross-validated better
-(0.885 vs 0.867).
-
-On the held-out test set (CV profile, with the pay-level component included):
-
-| Ranker | NDCG@10 (95% CI) | Precision@10 | ROC AUC |
-|---|---|---|---|
-| **Learned weights (monotone LTR)** | **0.982** (0.84–1.00) | 1.00 | 1.00 |
-| Hand-tuned rules | 0.916 (0.68–1.00) | 1.00 | 1.00 |
-| Role match only | 0.824 (0.64–0.97) | 0.90 | 0.99 |
-
-A paired bootstrap puts the gain at **+0.076 NDCG** (95% CI −0.067 to +0.248). The
-learned model wins in 80% of resamples. That is promising, but not yet significant with 11
-test positives.
-
-The learned weights also say what the labels contain:
-- **Strong:** gate multiplier, location, role fit, the foreign and senior penalties, skill
-  match.
-- **Zero:** pay, company tier, career bonus, internship.
-
-The zeros don't mean those components are unimportant. They mean the labels were given
-for *relevance* and carry no evidence about them. So the hand-tuned rules stay the live
-ranking, because they encode the stated preference for higher pay and trusted employers.
-The learned model is evaluated beside them. The next step is to train on outcomes
-(responses, interviews) instead of relevance labels.
-
-**Limitations.**
-- **Small sample.** These are one person's labels with 11 positives, so the intervals
-  are wide at the low end.
-- **Easy negatives.** Many irrelevant jobs are foreign roles that the location gate now
-  makes trivially separable. The harder part of the problem is ordering *local* AI jobs,
-  and that needs more positives to measure well.
-- **Stratification uses the current scores.** The test queue was drawn across quintiles
-  of the v2 score. Labels were blind, but a sample stratified by an independent ranker
-  would be stricter.
-
-## Cover letters that can't make things up
-
-A cover-letter generator's worst failure is a confident claim that isn't true: a skill
-you don't have, an inflated number, or the previous company's name left in. Offerpath
-treats that as the thing to engineer against.
-
-1. **Evidence, not the whole CV.** The CV is split into citable items (`B1`, `B2`, …), one
-   per project bullet. Each item keeps its project's tech-stack line for retrieval.
-2. **Retrieval.** The items closest to the job post are picked with rarity-weighted token
-   overlap. Tools expand to their field, so a YOLOv8 bullet matches a "computer vision"
-   role. A cap of two items per project stops one project from filling the letter.
-3. **Drafting.** With a Gemini key, the model writes from those items only and must cite
-   `[B#]` after every claim. Without a key, a template stitches the evidence sentences
-   together verbatim.
-4. **Checking.** Every draft is audited, whoever wrote it, and an LLM draft that fails
-   gets one repair round with the issues fed back. The checks are:
-   - every technology named must appear in the CV (with aliases such as Go↔golang);
-   - every number must appear in the CV or the job post;
-   - no other company from the database may be named;
-   - the target company must be named;
-   - every citation must exist.
-
-**Measuring the guardrail.** A checker is only useful if it catches real mistakes without
-crying wolf. `offerpath letter-eval` measures this with mutation testing. It drafts
-letters for the 60 top local jobs, injects one failure of each type into each letter, and
-counts how many the checker catches:
-
-| Injected failure | Caught |
-|---|---|
-| Skill not in the CV | 100% |
-| Changed or invented number | 97% |
-| Another company's name | 100% |
-| Target company missing | 100% |
-| **False alarms on the clean letters** | **0%** |
-
-The first run found two problems, and both were fixed:
-- A false alarm: "Rails" in the job title *Software Engineer, Payment Rails* was read as a
-  skill claim. Job titles and company names are now treated as quoted text, not claims.
-- A test-harness bug: the mutation edited digits inside an ID instead of a figure.
-
-The remaining 3% miss is a real limitation. A made-up figure that happens to appear in the
-job post ("cut costs by 37%" when the post mentions 37) passes, because numbers are
-checked against the post as well as the CV. The check is lexical, so it catches fabricated
-facts. It does not catch exaggerated framing of true facts; that still needs a human read
-before sending.
-
-## Running it
+## Run it
 
 ```bash
 uv sync
@@ -411,7 +324,7 @@ logs the error instead of failing the run.
 - [x] Learn component weights from relevance labels (monotone pairwise LTR, evaluated on the test set)
 - [ ] Learn from application outcomes (response, interview) once there are enough
 - [x] Evidence-grounded cover letters with a faithfulness checker and mutation-tested guardrail
-- [ ] CV ↔ job matching with embeddings
+- [x] CV ↔ job matching with local embeddings (evaluated; kept for explanation, not scoring)
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
 - [ ] Fuzzy dedupe for near-identical titles at the same company
 - [x] Telegram digest for new grade-A openings + scheduled daily fetch
