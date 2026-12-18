@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 
 from . import db
 from .config import load_preferences
+from .dedupe import find_duplicate
 from .models import ACTIVE_STATUSES, CLOSED_STATUSES, Job
 from .scoring import score_job
 from .sources import careers, indonesia, jobboards, social
@@ -82,7 +83,9 @@ def add_post(conn: sqlite3.Connection, text: str, source: str = "instagram", url
     job, _, method = social.parse_post(text, source=source, url=url, use_llm=use_llm)
     score = score_job(job)
     db.upsert_job(conn, job, score)
-    return job.fingerprint, score, method
+    # A near-identical opening may already exist; then the post was merged into that record.
+    job_id = job.fingerprint if db.get_job(conn, job.fingerprint) else find_duplicate(conn, job)
+    return job_id, score, method
 
 
 def rescore_all(conn: sqlite3.Connection) -> int:

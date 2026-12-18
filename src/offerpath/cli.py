@@ -118,6 +118,17 @@ def main(argv: list[str] | None = None) -> None:
     im = lbs.add_parser("import", help="read labels back from a filled CSV")
     im.add_argument("file")
     lbs.add_parser("freeze", help="close the dev set: new labels become held-out test data")
+    dd = sub.add_parser("dedupe", help="merge near-identical openings, or evaluate the matcher on labeled pairs")
+    dds = dd.add_subparsers(dest="ddcmd", required=True)
+    ddsc = dds.add_parser("scan", help="list duplicate records already stored (merge with --apply)")
+    ddsc.add_argument("--apply", action="store_true")
+    dde = dds.add_parser("export", help="write candidate pairs to a CSV to label (same_opening = 1/0)")
+    dde.add_argument("file")
+    ddv = dds.add_parser("eval", help="precision / recall of the matcher on a labeled CSV")
+    ddv.add_argument("file")
+    ddv.add_argument("--split", choices=["dev", "test", "all"], default="all")
+    ddv.add_argument("--errors", action="store_true", help="list every wrong decision")
+    ddv.add_argument("--sure-only", action="store_true", help="skip pairs with a note in the `unsure` column")
     lr = sub.add_parser("ltr", help="learn component weights from your dev labels (pairwise, monotone)")
     lrs = lr.add_subparsers(dest="lcmd", required=True)
     lrt = lrs.add_parser("train")
@@ -248,6 +259,31 @@ def main(argv: list[str] | None = None) -> None:
             print(f"saved {res['saved']}, blank {res['skipped']}, errors {len(res['errors'])}")
             for err in res["errors"][:10]:
                 print("  " + err)
+    elif args.cmd == "dedupe":
+        from . import dedupe
+        if args.ddcmd == "export":
+            pairs = dedupe.sample_pairs(conn)
+            with open(args.file, "w", encoding="utf-8-sig", newline="") as fh:
+                fh.write(dedupe.export_pairs(pairs))
+            print(f"{len(pairs)} pairs → {args.file}. Fill same_opening with 1 (same opening) or 0.")
+        elif args.ddcmd == "eval":
+            with open(args.file, encoding="utf-8-sig") as fh:
+                labels = dedupe.read_labels(fh.read())
+            res = dedupe.evaluate(labels, None if args.split == "all" else args.split, args.sure_only)
+            print(dedupe.to_markdown(res))
+            if args.errors:
+                for name, m in res["matchers"].items():
+                    if name.startswith("fuzzy"):
+                        for e in m["errors"]:
+                            print("  " + " | ".join(e))
+        else:
+            pairs = dedupe.duplicate_pairs(conn)
+            for keep, drop in pairs:
+                k, d = db.get_job(conn, keep), db.get_job(conn, drop)
+                done = dedupe.merge(conn, keep, drop) if args.apply else None
+                flag = {True: "merged", False: "skipped (both tracked)", None: ""}[done]
+                print(f"{k['company']}: {k['title']} [{k['location']}]  ←  {d['title']} [{d['location']}] {flag}")
+            print(f"{len(pairs)} duplicate pairs" + ("" if args.apply else " (dry run; add --apply to merge)"))
     elif args.cmd == "ltr":
         pid = config.active_profile()
         m = ltr.train(conn, monotone=not args.free) if args.lcmd == "train" else ltr.load_model(conn, pid)

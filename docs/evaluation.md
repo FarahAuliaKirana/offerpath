@@ -171,3 +171,75 @@ the comparison.
   of the v2 score. Labels were blind, but a sample stratified by an independent ranker
   would be stricter.
 
+## Finding 4: dedupe has to be precise before it is complete
+
+The exact fingerprint (company | title | first word of the location) never merged a repost
+with a slightly different title or city spelling. The obvious fix, merging titles that share
+most of their words, is wrong half the time: "Senior Data Scientist – Lending" and
+"Lead Data Scientist – Lending" share every word but one, and are different jobs.
+
+**Pairs.** All 116 same-company pairs of Indonesian jobs whose raw titles overlap by at
+least 0.4 (token Jaccard), plus 24 random pairs between 0.25 and 0.4 to check that
+duplicates don't hide lower down. That is 140 pairs, alternately assigned to dev and test.
+The sample depends only on the raw titles, not on the matcher being evaluated.
+
+**Labels, and how they were corrected.** The question was "would applying to A also
+apply to B?".
+- **First pass:** 64 of 140 pairs were marked as the same. Many were *similar roles*, not
+  the same opening: two cities (Manado vs Parepare), two stacks (.NET vs Node.js), two
+  teams (Credit vs Enterprise Efficiency). The labeller agreed and asked for a correction.
+- **Second pass.** I wrote the matcher, so I relabelled against a written rubric, with the
+  job descriptions open:
+  - same company, same work city, same role, level, team and stack: same opening;
+  - wording differences don't count;
+  - a near-identical role-specific description is strong evidence.
+  The labeller's 0s were kept unless the description showed a duplicate. Three were
+  flipped that way: GoTo's KYC intern, and two Agoda reqs whose title words are reordered.
+- **Result:** 19 duplicates. Nine pairs a careful person could label either way are flagged
+  `unsure`, for example one title at two offices of an outsourcing firm.
+- **After the first test run:** two test labels were changed. P024 and P076 are the same
+  Agoda req as P078 and P111, with identical descriptions, but they had been missed in the
+  correction pass. Before this fix, test precision read 0.71 (5 TP, 2 FP), because the
+  matcher had merged those two pairs correctly while the labels still said "different".
+- **Caveat:** the author of the matcher made the final labels, so treat the numbers with
+  that in mind. The labeled CSV (kept locally in the gitignored `data/` folder) keeps the
+  original label (`user_label`) next to each corrected one, so every change is visible.
+
+**Tuning on dev.** The first dev run missed three duplicates (P=0.88, R=0.70). Two of them
+were one Agoda req that LinkedIn lists under both Jakarta and Bandung, with
+"(Bangkok based, Relocation provided)" in the title. Two rules came from that:
+- a city named in the title ("X based") overrides the listing's city;
+- "engineering" normalises to "engineer".
+
+After that, dev reads P=0.90 and R=0.90. The remaining miss ("Level 4" in one title only)
+was left alone rather than teaching the matcher to ignore level designations.
+
+**Test set** (70 pairs, 11 duplicates, rules frozen):
+
+| Matcher | Precision | Recall | F1 |
+|---|---|---|---|
+| **Fuzzy dedupe** | **1.00** | **0.64** | **0.78** |
+| Fuzzy dedupe, 6 `unsure` pairs left out (8 duplicates) | 1.00 | 0.88 | 0.93 |
+| Title overlap ≥ 0.6 | 0.48 | 1.00 | 0.65 |
+| Title overlap ≥ 0.6 + same city | 0.42 | 0.45 | 0.43 |
+| Exact fingerprint (before) | – | 0.00 | – |
+
+**What it still misses (test):**
+
+| Missed pair | Why |
+|---|---|
+| "Backend Golang" vs "Backend Go/Golang" | synonym |
+| "SDET" vs "Software Development Engineer in Test" | acronym |
+| "Golang Engineer" vs "Golang Backend Engineer" | redundant word |
+| "Backend Staff Software Engineer (Level 4)" vs "Staff Software Engineer – Backend" | level designation in one title only |
+
+These were not patched after seeing them, because that would turn the test set into a
+second dev set. Against the first-pass labels the same matcher reads precision 0.57 and
+recall 0.12. That is why the labels were fixed before anything was tuned.
+
+```bash
+uv run offerpath dedupe export pairs.csv                       # sample, blind to the matcher
+uv run offerpath dedupe eval pairs.csv --split dev --errors    # tune here
+uv run offerpath dedupe eval pairs.csv --split test            # report this, once
+```
+

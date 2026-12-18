@@ -29,6 +29,7 @@ testing. Labels were collected after the rules were frozen.
 | What fixed the first version? | Treating location as a **multiplicative gate** instead of a weighted feature. Dev NDCG went from 0.26 to 0.85. ([Finding 1](docs/evaluation.md#finding-1-location-is-a-gate-not-a-feature)) |
 | Can the weights be learned instead of hand-tuned? | Monotone pairwise LTR reaches **0.982** vs 0.916 for the current hand-tuned rules (CV profile, pay level included), a gain of +0.076 (95% CI −0.067 to +0.248). Promising, not yet significant. ([Finding 2](docs/evaluation.md#finding-2-learned-weights-beat-hand-tuned-ones-but-only-for-what-the-labels-measure)) |
 | Do CV embeddings help? | **No.** Test NDCG went from 0.916 to 0.914, because relevance here hinges on location and seniority. Embeddings are kept for explanation only. ([Finding 3](docs/evaluation.md#finding-3-semantic-cv-matching-doesnt-improve-the-ranking-a-negative-result)) |
+| Can it merge reposts without hiding real openings? | Fuzzy dedupe merges **64%** of the duplicate pairs (88% when 6 borderline pairs are left out) with **no false merges** on a held-out set. A title-overlap rule catches them all but is wrong half the time. ([Finding 4](docs/evaluation.md#finding-4-dedupe-has-to-be-precise-before-it-is-complete)) |
 | Can generated cover letters invent facts? | The guardrail catches **97–100%** of injected fabrications with **0%** false alarms. ([Cover letters](docs/cover-letters.md)) |
 
 ## What it does
@@ -38,7 +39,8 @@ testing. Labels were collected after the rules were frozen.
   - Kalibrr, Glints and Dealls, the main Indonesian job platforms.
   - Company career pages through the official Greenhouse, Lever, Ashby and SmartRecruiters APIs.
   - Instagram, X, Telegram and WhatsApp posts, pasted in and parsed by Gemini.
-  - The same opening seen on two sites becomes one record.
+  - The same opening seen on two sites becomes one record, including near-identical
+    reposts ("Intern" vs "Internship", "South Jakarta" vs "Jakarta Selatan").
 - **Ranks them explainably.** Each score is a sum of seven weighted components with a
   one-line reason each, gated by location. Weights, keywords and company tiers all live
   in one YAML file.
@@ -167,6 +169,37 @@ Mutation testing injects one failure of each kind into letters for 60 jobs:
 
 The check is lexical. It catches fabricated facts, not exaggerated framing, so a human
 still reads each letter before it is sent. [Design and failure analysis →](docs/cover-letters.md)
+
+## Duplicate listings
+
+Job boards repost the same opening under slightly different titles and city spellings:
+"Data Scientist Intern – KYC" next to "GoTo Financial – Data Scientist Intern – KYC", or
+one Bangkok-based Agoda req listed under both Jakarta and Bandung. `dedupe.py` merges
+those, and a wrong merge is treated as the worse error: it hides a real opening.
+
+Two records count as the same opening when they share a company, a work city and a
+normalised title. Normalisation unifies intern/internship/magang, drops "#2", work modes,
+city names and business-unit prefixes, and allows one typo. Seniority, team and stack words
+always keep two records apart.
+
+On 140 labeled pairs of Indonesian jobs (every same-company pair with similar titles, plus
+a random sample of less similar ones), with the rules tuned on dev only:
+
+| Test set (70 pairs, 11 duplicates) | Precision | Recall | F1 |
+|---|---|---|---|
+| **Fuzzy dedupe** | **1.00** | **0.64** | **0.78** |
+| Title overlap ≥ 0.6 | 0.48 | 1.00 | 0.65 |
+| Title overlap ≥ 0.6 + same city | 0.42 | 0.45 | 0.43 |
+| Exact fingerprint (before) | – | 0.00 | – |
+
+The misses are synonyms the rules don't know ("Go/Golang", "SDET"). How the labels were made
+and corrected is in [docs/evaluation.md](docs/evaluation.md#finding-4-dedupe-has-to-be-precise-before-it-is-complete).
+
+```bash
+uv run offerpath dedupe scan            # list duplicates already stored; --apply merges them
+uv run offerpath dedupe export pairs.csv
+uv run offerpath dedupe eval pairs.csv --split test --errors
+```
 
 ## Architecture
 
@@ -326,6 +359,6 @@ logs the error instead of failing the run.
 - [x] Evidence-grounded cover letters with a faithfulness checker and mutation-tested guardrail
 - [x] CV ↔ job matching with local embeddings (evaluated; kept for explanation, not scoring)
 - [ ] Evaluation set for the LLM extractor (precision per field, LLM vs heuristic)
-- [ ] Fuzzy dedupe for near-identical titles at the same company
+- [x] Fuzzy dedupe for near-identical titles at the same company (evaluated on labeled pairs)
 - [x] Telegram digest for new grade-A openings + scheduled daily fetch
 - [x] Docker Compose deployment on Postgres, with CI on both databases
