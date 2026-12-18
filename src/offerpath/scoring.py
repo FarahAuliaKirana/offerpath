@@ -29,6 +29,69 @@ def _rx(pattern: str) -> re.Pattern:
     return re.compile(pattern, re.IGNORECASE)
 
 
+# ------------------------------------------------------------------ salary
+_AMOUNT = re.compile(r"(\d+(?:[.,]\d+)*)\s*(juta|jt|k|rb|ribu)?\b", re.I)
+# Pay stated inside a description: "uang saku Rp 2.500.000", "salary: IDR 5-7 juta".
+_DESC_PAY = re.compile(r"(?:uang saku|gaji|salary|allowance|stipend|insentif|honor)[^\n]{0,25}?"
+                       r"((?:rp\.?|idr)\s?\d[\d.,]*(?:\s*(?:-|–|s/?d|sampai)\s*(?:rp\.?|idr)?\s?\d[\d.,]*)?"
+                       r"\s*(?:juta|jt|rb|ribu)?)", re.I)
+
+
+def _number(raw: str, unit: str) -> float:
+    s = raw
+    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):    # 3.000.000 / 3,000,000 → thousands separators
+        s = re.sub(r"[.,]", "", s)
+    else:                                           # 3,5 / 21696538.73 → decimal
+        s = s.replace(",", ".")
+        if s.count(".") > 1:
+            s = s.replace(".", "")
+    n = float(s)
+    unit = (unit or "").lower()
+    return n * (1e6 if unit in ("juta", "jt") else 1e3 if unit in ("k", "rb", "ribu") else 1)
+
+
+def monthly_idr(text: str) -> float | None:
+    """Midpoint of a pay range in rupiah per month, or None if no rupiah amount is stated.
+    Foreign currencies return None: those roles are abroad and gated separately."""
+    if not text or not re.search(r"\b(idr|rp\.?)|\d\s*(juta|jt)\b", text, re.I):
+        return None
+    if re.search(r"[$€£]|\b(usd|sgd|eur|myr)\b", text, re.I):
+        return None
+    nums = []
+    for raw, unit in _AMOUNT.findall(text):
+        try:
+            nums.append(_number(raw, unit))
+        except ValueError:
+            continue
+    # "5-7 juta": the unit after the second number applies to the first too.
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:-|–|s/?d|sampai)\s*(?:rp\.?\s?)?(\d+(?:[.,]\d+)?)\s*(juta|jt)\b", text, re.I)
+    if m:
+        nums = [_number(m.group(1), m.group(3)), _number(m.group(2), m.group(3))]
+    nums = [n for n in nums if 1e5 <= n <= 5e8]     # drop years, counts and nonsense
+    if not nums:
+        return None
+    pay = sum(nums[:2]) / len(nums[:2])
+    if re.search(r"/\s*(year|tahun)|per (year|annum|tahun)|annual", text, re.I):
+        pay /= 12
+    elif re.search(r"/\s*(day|hari)|per (day|hari)|harian", text, re.I):
+        pay *= 22
+    return pay if 3e5 <= pay <= 2e8 else None
+
+
+def salary_level(pay: float, bands: list[list[float]]) -> float:
+    """Linear interpolation over (monthly IDR, score) bands, clamped at both ends."""
+    if pay <= bands[0][0]:
+        return bands[0][1]
+    for (x0, y0), (x1, y1) in zip(bands, bands[1:]):
+        if pay <= x1:
+            return y0 + (y1 - y0) * (pay - x0) / (x1 - x0)
+    return bands[-1][1]
+
+
+def _juta(pay: float) -> str:
+    return f"Rp{pay / 1e6:.1f} jt".replace(".0 jt", " jt").replace(".", ",")
+
+
 def _word_rx(name: str) -> re.Pattern:
     # Word boundaries so "ey" doesn't match "money" and "lg" doesn't match "algorithm".
     return _rx(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])")
@@ -97,11 +160,23 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
     # 4) Paid? Negative evidence beats positive evidence.
     pc = prefs["paid"]
     neg, pos = _rx(pc["negative"]).search(full), _rx(pc["positive"]).search(full)
+    pay = None
     if neg:
         paid, paid_score, paid_reason = "unpaid", 0.0, f"Indikasi tidak dibayar: '{neg.group(0)}'"
     elif pos or job.salary_text:
-        paid, paid_score = "paid", 1.0
-        paid_reason = f"Ada kompensasi: '{(pos.group(0) if pos else job.salary_text)[:40]}'"
+        paid = "paid"
+        stated = job.salary_text or ""
+        if not monthly_idr(stated):
+            m = _DESC_PAY.search(job.description or "")
+            stated = m.group(1) if m else stated
+        pay = monthly_idr(stated)
+        bands = pc.get("salary_bands")
+        if pay and bands:
+            paid_score = salary_level(pay, bands)
+            paid_reason = f"Gaji ±{_juta(pay)}/bulan"
+        else:
+            paid_score = pc.get("paid_unknown_amount", 1.0)
+            paid_reason = f"Ada kompensasi: '{(pos.group(0) if pos else job.salary_text)[:40]}' (nominal tidak disebut)"
     else:
         paid, paid_score, paid_reason = "unknown", pc["unknown_score"], "Tidak disebut — tanyakan saat interview"
     parts["paid"] = {"score": w["paid"] * paid_score, "reason": paid_reason}
@@ -167,6 +242,7 @@ def score_job(job: Job, prefs: dict | None = None) -> dict:
         "role_label": label,
         "tier": tier,
         "paid": paid,
+        "salary_idr": pay if paid == "paid" else None,
         "flags": flags,
         "matched_skills": matched,
         "profile": prefs.get("profile", {}).get("id"),

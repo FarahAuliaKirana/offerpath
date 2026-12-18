@@ -6,3 +6,6 @@ overrides:
   foreign_multiplier: 0.8
   non_internship_multiplier: 0.75
   seniority_penalty: "senior|sr\\.|staff|\\blead\\b|principal|head of|manager|director|\\b[5-9]\\+? ?years|\\b1[0-9] years"
+  # v1 only knew paid vs unpaid, at weight 15.
+  weights: {paid: 15}
+  paid: {paid_unknown_amount: 1.0, salary_bands: null}

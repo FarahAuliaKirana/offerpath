@@ -28,7 +28,7 @@ search:
 weights:
   role_fit: 30
   location: 20
-  paid: 15
+  paid: 20              # pay level matters, not just paid vs unpaid
   company: 15
   skill_match: 10
   internship: 10
@@ -67,6 +67,11 @@ paid:
   positive: "paid|stipend|allowance|uang saku|tunjangan|insentif|gaji|salary|compensation|honor|rp ?\\d|idr ?\\d|\\d+ ?(jt|juta)"
   negative: "unpaid|tidak dibayar|tanpa gaji|volunteer|sukarela"
   unknown_score: 0.4
+  # Paid, but no amount stated (e.g. just "uang saku").
+  paid_unknown_amount: 0.7
+  # Monthly pay in IDR → share of the pay weight, interpolated linearly. Anchored on
+  # Jakarta internship pay: ~1 jt is a token stipend, 3–5 jt is common, 8 jt+ is top.
+  salary_bands: [[1000000, 0.5], [3000000, 0.75], [5000000, 0.9], [8000000, 1.0]]
 
 # Internship signals.
 internship: "\\bintern(s|ship|ships)?\\b|magang|mbkm|kampus merdeka|praktik kerja|\\bpkl\\b|trainee|graduate program|new grad"

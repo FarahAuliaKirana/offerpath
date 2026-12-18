@@ -117,7 +117,7 @@ relevance = 0.5 + 0.5 × role_fit_fraction
 |---|---|---|
 | Role fit | 30 | AI / ML / data keywords in the title (full points) or the description (half points). Sales, ops and other non-tech titles score 0 even if they say "AI". |
 | Location | 20 | Bekasi/Cikarang > Jakarta > Remote > Karawang > Greater Jakarta > Bandung |
-| Paid | 15 | Explicit pay or allowance = full. Explicit "unpaid" = 0. Not stated = 0.4, because most listings never say. |
+| Pay | 20 | The stated amount is parsed into rupiah per month (ranges, "5–7 juta", "Rp 2.500.000", per-day and per-year pay) and mapped onto Jakarta internship bands: ~1 jt → 0.5, 3 jt → 0.75, 5 jt → 0.9, 8 jt+ → full. Paid with no amount = 0.7. Not stated = 0.4, because most listings never say. "Unpaid" = 0. |
 | Company | 15 | Tier 1 (big tech, global AI labs, unicorns, banks) or tier 2 (promising AI startups). Names match on word boundaries, so "EY" never matches "Money". |
 | Internship | 10 | intern / magang / MBKM / graduate program |
 | Skill match | 10 | Overlap with my own skill list (4 or more matches = full) |

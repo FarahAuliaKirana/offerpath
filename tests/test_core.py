@@ -203,3 +203,26 @@ def test_one_failing_career_board_does_not_stop_the_others(monkeypatch):
     prefs = {**prefs, "careers": {"keep_title": "intern", "boards": {"lever": {"slow": "Slow Co", "ok": "Ok Co"}}}}
     stats = pipeline.run_fetch(db.connect(":memory:"), prefs, sources={"careers": True})
     assert stats["new"] == 1 and len(stats["errors"]) == 1 and "Slow Co" in stats["errors"][0]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("IDR 3000000–5000000 / month", 4_000_000), ("Rp 2.500.000", 2_500_000), ("Rp 5-7 juta", 6_000_000),
+    ("3,5 juta", 3_500_000), ("IDR 60000000 / year", 5_000_000), ("Rp150.000/hari", 3_300_000),
+    ("$197K – $280K", None), ("paid", None), ("uang saku", None),
+])
+def test_monthly_idr_parses_indonesian_pay_formats(text, expected):
+    from offerpath.scoring import monthly_idr
+    assert monthly_idr(text) == expected
+
+
+def test_higher_pay_scores_higher_and_amountless_pay_sits_between():
+    def paid_part(salary="", desc="Machine learning internship in Jakarta."):
+        job = Job(title="Machine Learning Intern", company="Tokopedia", location="Jakarta",
+                  salary_text=salary, description=desc)
+        return score_job(job)["parts"]["paid"]["score"]
+    low, mid, high = paid_part("IDR 1000000 / month"), paid_part("IDR 4000000 / month"), paid_part("IDR 9000000 / month")
+    assert low < mid < high
+    amountless = paid_part(desc="Paid internship with uang saku.")
+    unknown = paid_part()
+    assert unknown < amountless < high
+    assert paid_part(desc="Benefit: uang saku Rp 6.000.000 per bulan.") > amountless  # amount found in description
